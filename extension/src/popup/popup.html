@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FFXIV Ticket Watcher</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <img src="../../icons/icon32.png" alt="" class="brand-icon" />
+        <div>
+          <h1>FFXIV Ticket Watcher</h1>
+          <p class="subtitle">Eorzean Symphony 2027 · SCFTA</p>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button id="tab-dashboard" class="tab-btn active" type="button">Dashboard</button>
+        <button id="tab-settings" class="tab-btn" type="button">Settings</button>
+      </nav>
+    </header>
+
+    <main id="view-dashboard" class="view active">
+      <div id="alarm-banner" class="alarm-banner hidden">
+        <span>Alarm is ringing!</span>
+        <button id="btn-silence" class="btn btn-danger-solid" type="button">Silence Alarm</button>
+      </div>
+
+      <section class="status-card">
+        <div class="status-row">
+          <span id="status-badge" class="badge badge-paused">PAUSED</span>
+          <span id="keep-awake-pill" class="pill hidden">Keep Awake ON</span>
+        </div>
+        <p id="status-message" class="status-message">Loading watcher status...</p>
+        <div class="metrics">
+          <div class="metric">
+            <span class="metric-label">Checks</span>
+            <strong id="metric-checks">0</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Last Check</span>
+            <strong id="metric-last">—</strong>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Next Check</span>
+            <strong id="metric-next">—</strong>
+          </div>
+        </div>
+      </section>
+
+      <section class="controls">
+        <button id="btn-toggle" class="btn btn-primary" type="button">Start Watching</button>
+        <button id="btn-check-now" class="btn btn-secondary" type="button">Check Now</button>
+        <button id="btn-open-tab" class="btn btn-secondary" type="button">Open Tab</button>
+        <button id="btn-test-alert" class="btn btn-secondary" type="button">Test Alert</button>
+      </section>
+
+      <p id="feedback-bar" class="feedback hidden"></p>
+
+      <section class="history-section">
+        <div class="section-head">
+          <h2>Recent Checks</h2>
+          <button id="btn-clear-history" class="link-btn" type="button">Clear</button>
+        </div>
+        <ul id="history-list" class="history-list">
+          <li class="history-empty">No checks recorded yet.</li>
+        </ul>
+      </section>
+    </main>
+
+    <main id="view-settings" class="view">
+      <form id="settings-form" class="settings-form">
+        <label class="field">
+          <span>SCFTA Seat Page URL</span>
+          <input id="input-targetUrl" type="url" required placeholder="https://seatme.scfta.org/single/33058" />
+        </label>
+
+        <div class="field-grid">
+          <label class="field">
+            <span>Interval (min, ≥1)</span>
+            <input id="input-checkEveryMinutes" type="number" min="1" max="60" step="0.5" required />
+          </label>
+          <label class="field">
+            <span>Jitter (± sec)</span>
+            <input id="input-jitterSeconds" type="number" min="0" max="60" step="5" required />
+          </label>
+          <label class="field">
+            <span>Settle (sec)</span>
+            <input id="input-settleSeconds" type="number" min="10" max="90" step="5" required />
+          </label>
+        </div>
+
+        <div class="toggles">
+          <label class="toggle">
+            <input id="input-keepAwake" type="checkbox" />
+            <span>Keep PC awake while watching (monitor can still sleep)</span>
+          </label>
+          <label class="toggle">
+            <input id="input-autoFocusOnAlert" type="checkbox" />
+            <span>Bring SCFTA tab to front when tickets appear</span>
+          </label>
+          <label class="toggle">
+            <input id="input-soundEnabled" type="checkbox" />
+            <span>Play offscreen alarm sound</span>
+          </label>
+          <label class="field volume-field">
+            <span>Alarm volume (<span id="volume-label">60%</span>)</span>
+            <input id="input-soundVolume" type="range" min="0.1" max="1" step="0.1" />
+          </label>
+          <label class="toggle">
+            <input id="input-alertOnChangedUnknown" type="checkbox" />
+            <span>Soft alert when "no tickets" disappears without seat UI</span>
+          </label>
+          <label class="toggle">
+            <input id="input-alertOnQueue" type="checkbox" />
+            <span>Notify if Queue-it waiting room activates</span>
+          </label>
+        </div>
+
+        <hr class="divider" />
+
+        <label class="field">
+          <span>ntfy.sh Topic (optional phone push)</span>
+          <input id="input-ntfyTopic" type="text" placeholder="e.g. ffxiv-symphony-k93jq2x" autocomplete="off" />
+        </label>
+
+        <label class="field">
+          <span>Discord Webhook URL (optional)</span>
+          <input id="input-discordWebhookUrl" type="url" placeholder="https://discord.com/api/webhooks/..." autocomplete="off" />
+        </label>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Save Settings</button>
+          <span id="settings-saved" class="saved-msg hidden">Saved!</span>
+        </div>
+      </form>
+    </main>
+
+    <script type="module" src="./popup.js"></script>
+  </body>
+</html>

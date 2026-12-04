@@ -1,0 +1,30 @@
+# FFXIV Ticket Watcher — Project Steps
+
+## Completed Steps
+- [x] **MVP — Dedicated MV3 Extension (`extension/`)**: Migrated from the initial Tampermonkey userscript (`ffxiv-ticket-watcher.user.js`) to a Chrome/Edge Manifest V3 extension monitoring `https://seatme.scfta.org/single/33058`.
+- [x] **Reliable Background Scheduling & Keep-Awake**: Implemented `chrome.alarms` polling with configurable interval + jitter, capped exponential backoff on errors, tab discard protection (`autoDiscardable: false`), and optional PC keep-awake (`chrome.power`).
+- [x] **5-State Page Detection & Queue-it Safety**: Built the pure classifier (`src/shared/classifier.js`) and DOM observer (`src/content/detector.js`) to distinguish `SOLD_OUT`, `AVAILABLE` (including SCFTA D2M 3D seat map canvas, legend, and buy controls), `CHANGED_UNKNOWN`, `IN_QUEUE` (pausing reloads to preserve queue position), and `ERROR`.
+- [x] **Multi-Channel Alerting**: Added offscreen Web Audio alarm playback (`chrome.offscreen`), persistent desktop notifications with one-click tab focus and silence actions, live toolbar badge states, optional auto-focus, and optional `ntfy.sh` phone push & Discord webhook integration (stored locally in `chrome.storage.local`).
+- [x] **Popup Dashboard & Settings UI**: Created the Dashboard (live status, countdown, quick controls, rolling 50-check history) and Settings tab with URL/input sanitization.
+- [x] **Offline Unit Tests**: Added `tests/core.test.mjs` covering Queue-it URL/screen detection, SCFTA D2M/legend classification, backoff/jitter math, and settings normalization (11/11 passing via `node --test`).
+- [x] **Codebase Comments & Documentation**: Added JSDoc and inline comments across all extension source modules (`extension/src/**`) and `tests/core.test.mjs`, documented architecture in `docs/plan.md`, updated `README.md` for the MV3 extension, and added `.gitignore`.
+- [x] **Load & Pin Extension Locally**: Loaded `extension/` unpacked in Chrome/Edge (`chrome://extensions` → Developer mode → Load unpacked) and pinned the toolbar icon.
+- [x] **Configure & Test Remote Alerts**: Configured remote alert settings (`ntfy.sh` topic and/or Discord webhook URL) in **Settings** and verified delivery with **Test Alert**.
+- [x] **Verify Local Alerts**: Click **Test Alert** in the popup to confirm desktop notifications, offscreen alarm chime, volume level, and **Silence Alarm** behavior.
+- [x] **Long-Run Stability Check**: Leave **Start Watching** active across several intervals to confirm jittered reloads, keep-awake, and tab discard protection work smoothly with no false positives.
+- [x] **Commit Current Milestone**: Reviewed `git status`, verified no personal `ntfy.sh` topics or Discord webhook URLs are present, and committed the MV3 extension, commented source files, unit tests, `.gitignore`, `docs/`, and updated `README.md`.
+
+## Next Steps (Immediate Verification & Rollout)
+- [ ] **Live Smoke Test on SCFTA**:
+  - Run **Check Now** on `https://seatme.scfta.org/single/33058` to verify `SOLD_OUT` detection, `OK` badge, and history logging.
+  - Temporarily test against another currently on-sale SCFTA `seatme.scfta.org/single/<id>` event to confirm live `AVAILABLE` detection (D2M seat map / buy controls) and auto-focus/alarm stop behavior, then restore `33058`.
+    - test if phone and discord integration works in those circumstances
+  - test against different variances shown in the conversation 'laywer by laer code explanation'
+
+## Future Enhancements (Post-MVP)
+- [ ] **Watch Multiple Performances / Event Page**: Support monitoring multiple SCFTA seat URLs (e.g., if a second Eorzean Symphony show is added) or watching the main event listing page for newly announced dates.
+- [ ] **Remote Queue-it Alerts & Auto-Resume**: Optionally forward `IN_QUEUE` alerts to `ntfy.sh` / Discord and ensure smooth automatic re-checking as soon as Queue-it redirects back to the seat page.
+- [ ] **Seat Availability Details in Alerts**: Extract and include detected section/price-tier or seat count hints in desktop, `ntfy.sh`, and Discord alerts when `AVAILABLE` fires.
+- [ ] **Diagnostics Snapshot for Markup Changes**: Add a popup action to copy the latest sanitized DOM/signal snapshot when `CHANGED_UNKNOWN` or `ERROR` occurs so selector updates are fast if SCFTA changes its page structure.
+- [ ] **Expanded Automated Tests**: Add unit/integration tests for `watcher.js` state transitions (using mocked `chrome.*` APIs) and `detector.js` DOM signal extraction.
+- [ ] **Packaging Script**: Add a simple script to bundle `extension/` into a versioned `.zip` archive in `dist/` for easy backup or sharing.
