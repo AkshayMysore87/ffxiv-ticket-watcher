@@ -130,7 +130,12 @@ extension/
         ├── scheduler.js        # Jitter & exponential backoff math
         └── storage.js          # Settings normalization & chrome.storage.local helpers
 tests/
-└── core.test.mjs               # Offline Node.js unit tests for classifier, scheduler & settings
+├── helpers/
+│   ├── chrome-mock.mjs         # In-memory MV3 chrome.* API mock for offline tests
+│   └── dom-mock.mjs            # Lightweight DOM/MutationObserver/timer harness for detector.js
+├── core.test.mjs               # Offline unit tests for classifier, scheduler, settings & ntfy
+├── watcher.test.mjs            # State-machine & tab-lifecycle tests for watcher.js
+└── detector.test.mjs           # DOM signal extraction, grace-period & watcher integration tests
 ```
 
 ### Running Unit Tests
@@ -138,7 +143,7 @@ tests/
 Requires Node.js 22+:
 
 ```bash
-node --test tests/core.test.mjs
+node --test
 ```
 
 ---

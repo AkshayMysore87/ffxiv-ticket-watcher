@@ -1,0 +1,474 @@
+/**
+ * DOM signal extraction, observer/grace-period lifecycle, and watcher integration tests
+ * executing the real `extension/src/content/detector.js` content script inside `node:vm`.
+ *
+ * Run with: `node --test tests/detector.test.mjs`
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { ALARMS, MSG, STATES } from '../extension/src/shared/constants.js';
+import { classifyPageSnapshot } from '../extension/src/shared/classifier.js';
+import { getState, saveSettings } from '../extension/src/shared/storage.js';
+import {
+  handleDetectorHandshake,
+  handleDetectorResult,
+  startWatching,
+} from '../extension/src/background/watcher.js';
+import { createChromeMock } from './helpers/chrome-mock.mjs';
+import { FakeElement, createDetectorEnv } from './helpers/dom-mock.mjs';
+
+const TARGET_URL = 'https://seatme.scfta.org/single/33058';
+const EVENT_HEADER = 'FINAL FANTASY XIV ORCHESTRA CONCERT 2027 -Eorzean Symphony-';
+
+function handshakeReply(overrides = {}) {
+  return (msg) => {
+    if (msg.type === MSG.DETECTOR_HANDSHAKE) {
+      return {
+        shouldInspect: true,
+        checkId: 'chk-1',
+        settleSeconds: 25,
+        alarmActive: false,
+        ...overrides,
+      };
+    }
+    return { ok: true };
+  };
+}
+
+// --- Handshake & pointer interaction ---
+
+test('sends DETECTOR_HANDSHAKE on load, respects shouldInspect: false, and forwards pointerdown', async () => {
+  const env = createDetectorEnv({
+    url: TARGET_URL,
+    bodyText: `${EVENT_HEADER}\nThis event currently has no tickets available.`,
+    onSendMessage: handshakeReply({ shouldInspect: false }),
+  });
+
+  await env.load();
+  assert.equal(env.sentMessages.length, 1);
+  assert.deepEqual(env.sentMessages[0], {
+    type: MSG.DETECTOR_HANDSHAKE,
+    url: TARGET_URL,
+  });
+  assert.equal(env.observers.length, 0);
+  assert.equal(env.intervals.size, 0);
+
+  // Clicking/tapping the page notifies background to silence any active alarm.
+  env.window.dispatchEvent('pointerdown');
+  assert.equal(env.sentMessages.length, 2);
+  assert.deepEqual(env.sentMessages[1], { type: MSG.USER_INTERACTED });
+});
+
+// --- Early-exit detection (SOLD_OUT & IN_QUEUE) ---
+
+test('exits immediately on SOLD_OUT without waiting for settle timeout and cleans up observers', async () => {
+  const env = createDetectorEnv({
+    url: TARGET_URL,
+    bodyText: `${EVENT_HEADER}\nThis event currently has no tickets available.`,
+    onSendMessage: handshakeReply({ checkId: 'chk-soldout' }),
+  });
+
+  await env.load();
+
+  const results = env.getResults();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].checkId, 'chk-soldout');
+  assert.equal(results[0].timedOut, false);
+  assert.deepEqual(results[0].positiveSignals, []);
+  assert.equal(classifyPageSnapshot(results[0]).state, STATES.SOLD_OUT);
+
+  // Observer disconnected & interval cleared; advancing time produces no duplicate reports.
+  assert.equal(env.observers[0].connected, false);
+  assert.equal(env.intervals.size, 0);
+  await env.advanceTime(30_000);
+  assert.equal(env.getResults().length, 1);
+});
+
+test('exits immediately on Queue-it waiting room screen without event title', async () => {
+  const env = createDetectorEnv({
+    url: TARGET_URL,
+    title: 'Segerstrom Center for the Arts',
+    bodyText: 'Your estimated wait time is: 12 minutes\nQueue ID: abc-123\nQueue•it',
+    onSendMessage: handshakeReply({ checkId: 'chk-queue' }),
+  });
+
+  await env.load();
+
+  const results = env.getResults();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].timedOut, false);
+  assert.equal(classifyPageSnapshot(results[0]).state, STATES.IN_QUEUE);
+});
+
+// --- Positive DOM signal extraction ---
+
+test('extracts seat map legend only when 2+ legend terms are present', async () => {
+  // Only 1 legend term -> should NOT trigger early positive exit; settles to timeout.
+  const oneHitEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nWheelchair Accessible seating policy.`,
+    onSendMessage: handshakeReply({ settleSeconds: 10 }),
+  });
+  await oneHitEnv.load();
+  await oneHitEnv.advanceTime(4_000);
+  assert.equal(oneHitEnv.getResults().length, 0);
+  await oneHitEnv.advanceTime(6_000);
+  assert.equal(oneHitEnv.getResults().length, 1);
+  assert.equal(oneHitEnv.getResults()[0].timedOut, true);
+  assert.deepEqual(oneHitEnv.getResults()[0].positiveSignals, []);
+
+  // 2 legend terms -> extracts 'seat map legend' after 2.5s grace period.
+  const twoHitEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nPlatinum Seat | Wheelchair Accessible`,
+    onSendMessage: handshakeReply(),
+  });
+  await twoHitEnv.load();
+  await twoHitEnv.advanceTime(3_000);
+  const results = twoHitEnv.getResults();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].timedOut, false);
+  assert.ok(results[0].positiveSignals.includes('seat map legend'));
+});
+
+test('extracts 3D seat map canvas only for visible canvases >= 250x150', async () => {
+  const tinyCanvas = new FakeElement('canvas', { rect: { width: 100, height: 100 } });
+  const hiddenCanvas = new FakeElement('canvas', {
+    rect: { width: 800, height: 600 },
+    style: { display: 'none' },
+  });
+  const invisibleCanvas = new FakeElement('canvas', {
+    rect: { width: 800, height: 600 },
+    style: { visibility: 'hidden' },
+  });
+  const transparentCanvas = new FakeElement('canvas', {
+    rect: { width: 800, height: 600 },
+    style: { opacity: '0' },
+  });
+
+  // Only disqualified canvases -> no signal.
+  const ignoredEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nLoading venue...`,
+    elements: [tinyCanvas, hiddenCanvas, invisibleCanvas, transparentCanvas],
+    onSendMessage: handshakeReply({ settleSeconds: 10 }),
+  });
+  await ignoredEnv.load();
+  await ignoredEnv.advanceTime(10_000);
+  assert.deepEqual(ignoredEnv.getResults()[0].positiveSignals, []);
+
+  // Visible 600x400 canvas -> detected.
+  const validCanvas = new FakeElement('canvas', { rect: { width: 600, height: 400 } });
+  const validEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nSegerstrom Hall`,
+    elements: [tinyCanvas, validCanvas],
+    onSendMessage: handshakeReply(),
+  });
+  await validEnv.load();
+  await validEnv.advanceTime(3_000);
+  assert.deepEqual(validEnv.getResults()[0].positiveSignals, ['3D seat map canvas']);
+});
+
+test('extracts seat map containers including D2M, aria-label, and nested svg .section.available', async () => {
+  const d2mEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nHall Overview`,
+    elements: [
+      new FakeElement('div', {
+        className: 'd2m-main',
+        attributes: { 'aria-disabled': 'true' }, // ignored
+      }),
+      new FakeElement('svg', {
+        children: [
+          new FakeElement('g', {
+            children: [
+              new FakeElement('path', {
+                className: 'section available',
+                rect: { width: 120, height: 80 },
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+    onSendMessage: handshakeReply(),
+  });
+  await d2mEnv.load();
+  await d2mEnv.advanceTime(3_000);
+  assert.deepEqual(d2mEnv.getResults()[0].positiveSignals, ['seat map']);
+
+  const ariaEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nInteractive Map`,
+    elements: [
+      new FakeElement('div', {
+        attributes: { 'aria-label': 'map viewer' }, // case-insensitive match
+        rect: { width: 500, height: 300 },
+      }),
+    ],
+    onSendMessage: handshakeReply(),
+  });
+  await ariaEnv.load();
+  await ariaEnv.advanceTime(3_000);
+  assert.deepEqual(ariaEnv.getResults()[0].positiveSignals, ['seat map']);
+});
+
+test('extracts price/quantity selectors and ignores disabled or hidden controls', async () => {
+  const env = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nChoose Ticket Quantity`,
+    elements: [
+      new FakeElement('select', {
+        attributes: { name: 'ticketQuantity' },
+        disabled: true, // ignored
+      }),
+      new FakeElement('button', {
+        attributes: { 'aria-label': 'Increase number of seats for Orchestra' },
+        rect: { width: 32, height: 32 },
+      }),
+    ],
+    onSendMessage: handshakeReply(),
+  });
+  await env.load();
+  await env.advanceTime(3_000);
+  assert.deepEqual(env.getResults()[0].positiveSignals, ['price/quantity selector']);
+});
+
+test('extracts buy action buttons while skipping role="tab", disabled, hidden, and overly long links', async () => {
+  const tabButton = new FakeElement('button', {
+    attributes: { role: 'tab' },
+    innerText: 'Best Available',
+  });
+  const disabledBtn = new FakeElement('button', {
+    disabled: true,
+    innerText: 'Buy Tickets',
+  });
+  const zeroSizeBtn = new FakeElement('button', {
+    rect: { width: 0, height: 0 },
+    innerText: 'Add to Cart',
+  });
+  const hugeLink = new FakeElement('a', {
+    innerText:
+      'Click here to Select Seats for FINAL FANTASY XIV ORCHESTRA CONCERT 2027 at Segerstrom Center for the Arts in Costa Mesa California',
+  });
+  const validInput = new FakeElement('input', {
+    attributes: { type: 'submit' },
+    value: 'Continue to Seats for Orchestra Section A',
+  });
+
+  // Only invalid action controls -> no button signal.
+  const invalidEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nEvent Details`,
+    elements: [tabButton, disabledBtn, zeroSizeBtn, hugeLink],
+    onSendMessage: handshakeReply({ settleSeconds: 10 }),
+  });
+  await invalidEnv.load();
+  await invalidEnv.advanceTime(10_000);
+  assert.deepEqual(invalidEnv.getResults()[0].positiveSignals, []);
+
+  // Valid input[type="submit"] -> detected and label truncated to 32 chars.
+  const validEnv = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nEvent Details`,
+    elements: [tabButton, disabledBtn, hugeLink, validInput],
+    onSendMessage: handshakeReply(),
+  });
+  await validEnv.load();
+  await validEnv.advanceTime(3_000);
+  assert.deepEqual(validEnv.getResults()[0].positiveSignals, [
+    'button: "Continue to Seats for Orchestra "',
+  ]);
+});
+
+test('collects all five positive signals together on a full SCFTA on-sale DOM', async () => {
+  const env = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nAvailable Platinum Seat | In Cart`,
+    elements: [
+      new FakeElement('div', { className: 'd2m-main', rect: { width: 900, height: 600 } }),
+      new FakeElement('canvas', { rect: { width: 700, height: 450 } }),
+      new FakeElement('div', { className: 'price-level-list', rect: { width: 200, height: 100 } }),
+      new FakeElement('button', { innerText: 'Select Seats' }),
+    ],
+    onSendMessage: handshakeReply(),
+  });
+
+  await env.load();
+  await env.advanceTime(3_000);
+
+  const results = env.getResults();
+  assert.equal(results.length, 1);
+  assert.deepEqual(results[0].positiveSignals, [
+    'seat map legend',
+    '3D seat map canvas',
+    'seat map',
+    'price/quantity selector',
+    'button: "Select Seats"',
+  ]);
+  assert.equal(classifyPageSnapshot(results[0]).state, STATES.AVAILABLE);
+});
+
+// --- Positive grace period, transient resets & settle deadline ---
+
+test('holds positive signals for 2.5s grace period and resets timer if signals disappear transiently', async () => {
+  const mapEl = new FakeElement('div', { className: 'd2m-main', rect: { width: 500, height: 300 } });
+  const env = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nLoading seats...`,
+    elements: [mapEl],
+    onSendMessage: handshakeReply({ settleSeconds: 20 }),
+  });
+
+  await env.load();
+
+  // At t=2000ms (< 2500ms grace), positive UI has not yet fired.
+  await env.advanceTime(2_000);
+  assert.equal(env.getResults().length, 0);
+
+  // Transient flicker: seat map disappears and MutationObserver fires -> resets positiveSince.
+  env.body.removeChild(mapEl);
+  await env.triggerMutation();
+  await env.advanceTime(1_000);
+  assert.equal(env.getResults().length, 0);
+
+  // Seat map reappears at t=3000ms -> should not fire until >= 5500ms (2.5s after reappearance).
+  env.body.appendChild(mapEl);
+  await env.triggerMutation();
+  await env.advanceTime(2_000); // t=5000ms (2.0s since reappear)
+  assert.equal(env.getResults().length, 0);
+
+  await env.advanceTime(1_000); // t=6000ms (3.0s since reappear >= 2.5s)
+  const results = env.getResults();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].timedOut, false);
+  assert.deepEqual(results[0].positiveSignals, ['seat map']);
+});
+
+test('late sold-out banner during positive grace window prevents false AVAILABLE alert', async () => {
+  const mapChrome = new FakeElement('div', {
+    className: 'seat-map-shell',
+    rect: { width: 500, height: 300 },
+  });
+  const env = createDetectorEnv({
+    bodyText: `${EVENT_HEADER}\nInitializing...`,
+    elements: [mapChrome],
+    onSendMessage: handshakeReply(),
+  });
+
+  await env.load();
+  await env.advanceTime(1_500); // Inside 2.5s grace window
+  assert.equal(env.getResults().length, 0);
+
+  // SPA finishes hydrating and reveals the sold-out notice.
+  env.body.innerText = `${EVENT_HEADER}\nThis event currently has no tickets available.`;
+  await env.triggerMutation();
+
+  const results = env.getResults();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].timedOut, false);
+  assert.equal(classifyPageSnapshot(results[0]).state, STATES.SOLD_OUT);
+});
+
+test('enforces minimum 10s settle deadline and truncates bodyText to 20,000 characters', async () => {
+  const hugeBody = `${EVENT_HEADER}\n${'X'.repeat(25_000)}`;
+  const env = createDetectorEnv({
+    bodyText: hugeBody,
+    // settleSeconds: 2 is clamped up to 10s inside detector.js
+    onSendMessage: handshakeReply({ settleSeconds: 2 }),
+  });
+
+  await env.load();
+  await env.advanceTime(9_000);
+  assert.equal(env.getResults().length, 0);
+
+  await env.advanceTime(1_000);
+  const results = env.getResults();
+  assert.equal(results.length, 1);
+  assert.equal(results[0].timedOut, true);
+  assert.equal(results[0].bodyText.length, 20_000);
+});
+
+// --- End-to-end integration: detector.js <-> watcher.js ---
+
+test('end-to-end integration: on-sale DOM drives detector.js -> watcher.js AVAILABLE alert & auto-focus', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  chromeMock.install();
+  globalThis.fetch = async () => ({ ok: true, status: 200 });
+
+  try {
+    await saveSettings({ autoFocusOnAlert: true, soundEnabled: true });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nSelect your seats below.`,
+      elements: [
+        new FakeElement('div', { className: 'd2m-main', rect: { width: 800, height: 500 } }),
+        new FakeElement('canvas', { rect: { width: 640, height: 400 } }),
+      ],
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    // Still CHECKING during 2.5s positive grace window
+    assert.equal((await getState()).status, STATES.CHECKING);
+
+    await detector.advanceTime(3_000);
+
+    const state = await getState();
+    assert.equal(state.status, STATES.AVAILABLE);
+    assert.equal(state.alarmActive, true);
+    assert.equal(state.checkCount, 1);
+    assert.equal(chromeMock.badge.text, 'GO!');
+    assert.equal(chromeMock.offscreenOpen, true);
+    assert.equal(chromeMock.notifications.length, 1);
+    assert.equal(chromeMock.tabs.get(tabId).active, true);
+    assert.equal(chromeMock.alarms.has(ALARMS.CHECK_WATCHDOG), false);
+    assert.equal(chromeMock.alarms.has(ALARMS.RENOTIFY), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});
+
+test('end-to-end integration: sold-out DOM drives detector.js -> watcher.js SOLD_OUT & NEXT_CHECK', async () => {
+  const chromeMock = createChromeMock();
+  chromeMock.install();
+
+  try {
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nThis event currently has no tickets available.`,
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+
+    const state = await getState();
+    assert.equal(state.status, STATES.SOLD_OUT);
+    assert.equal(state.alarmActive, false);
+    assert.equal(state.checkCount, 1);
+    assert.equal(chromeMock.badge.text, 'OK');
+    assert.equal(chromeMock.alarms.has(ALARMS.CHECK_WATCHDOG), false);
+    assert.equal(chromeMock.alarms.has(ALARMS.NEXT_CHECK), true);
+  } finally {
+    chromeMock.restore();
+  }
+});

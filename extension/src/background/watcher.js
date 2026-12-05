@@ -209,7 +209,7 @@ async function enterQueueState(tabId, url, settings, prevState) {
   const alreadyQueued = prevState.status === STATES.IN_QUEUE;
   const message = 'Queue-it waiting room active. Reloads paused to keep your spot.';
 
-  const nextState = await updateState({
+  let nextState = await updateState({
     watchedTabId: tabId,
     status: STATES.IN_QUEUE,
     statusMessage: message,
@@ -221,7 +221,7 @@ async function enterQueueState(tabId, url, settings, prevState) {
   await updateBadge(STATES.IN_QUEUE, false);
 
   if (!alreadyQueued) {
-    await appendHistory({ at: Date.now(), state: STATES.IN_QUEUE, summary: message, url });
+    nextState = await appendHistory({ at: Date.now(), state: STATES.IN_QUEUE, summary: message, url });
     if (settings.alertOnQueue) {
       await showDesktopNotification({
         id: 'ffxiv-queue-alert',
