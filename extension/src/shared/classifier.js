@@ -29,6 +29,182 @@ const SEAT_LEGEND_PATTERNS = [
   /\bin cart\b/i,
 ];
 
+// Recognized concert-hall seating sections (Segerstrom Hall & standard Tessitura/SCFTA naming).
+// Negative lookahead prevents "Orchestra Concert" in the event title from matching as a section.
+const SECTION_RE =
+  /\b((?:orchestra(?!\s+concert\b)|terrace|loge|balcony|mezzanine|grand tier|dress circle|founders?\s*box|box\s*tier|parterre)(?:\s+(?:center|left|right|front|rear|pit|terrace|box|upper|lower|[A-Z](?=\b)))?|tier\s+[1-4]|price\s+(?:level|tier)\s+[A-Z0-9]+|zone\s+[A-Z0-9]+)\b/gi;
+
+// Event title phrase stripped from bodyText before section scanning so "FFXIV Orchestra Concert"
+// is never misidentified as the "Orchestra" seating section.
+const EVENT_TITLE_STRIP_RE = /FINAL FANTASY XIV\s+ORCHESTRA(?:\s+CONCERT)?/gi;
+
+// Ticket dollar amounts (e.g., $69, $129.50, $1,250.00).
+const PRICE_RE = /\$([1-9]\d{0,3}(?:,\d{3})*(?:\.\d{2})?)\b/g;
+
+// Explicit available seat/ticket count phrases (intentionally ignores "Seats Selected 0").
+const SEAT_COUNT_PATTERNS = [
+  /\b(?:only\s+)?([1-9]\d{0,3})\s+(?:seats?|tickets?)\s+(?:available|left|remaining|open)\b/gi,
+  /\b(?:available|remaining|open)\s+(?:seats?|tickets?)\s*[:\-–—]?\s*([1-9]\d{0,3})\b/gi,
+];
+
+const MAX_SECTIONS_IN_ALERT = 5;
+
+/** Formats a numeric USD amount cleanly (omits `.00`, keeps non-zero cents). */
+function formatUsd(amount) {
+  const rounded = Math.round(amount * 100) / 100;
+  const hasCents = Math.abs(rounded - Math.trunc(rounded)) > 0.001;
+  return hasCents
+    ? `$${rounded.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : `$${Math.trunc(rounded).toLocaleString('en-US')}`;
+}
+
+/** Normalizes section label casing and whitespace for deduplication. */
+function normalizeSectionName(raw) {
+  const cleaned = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned
+    .split(' ')
+    .map((word) => {
+      if (/^[A-Z0-9]{1,2}$/.test(word)) return word.toUpperCase();
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
+}
+
+/**
+ * Extracts seat availability hints (seating sections/price tiers, price range,
+ * and seat count) from page `bodyText` and optional DOM hints collected by `detector.js`.
+ */
+export function extractAvailabilityDetails({
+  bodyText = '',
+  domHints = [],
+  availableSeatElements = 0,
+} = {}) {
+  const sources = [];
+  if (Array.isArray(domHints)) {
+    for (const hint of domHints) {
+      if (typeof hint === 'string' && hint.trim()) sources.push(hint.trim());
+    }
+  }
+  if (typeof bodyText === 'string' && bodyText.trim()) {
+    sources.push(bodyText.replace(EVENT_TITLE_STRIP_RE, ' '));
+  }
+
+  // 1. Collect unique section / price-tier names (preserving DOM-first order).
+  const sectionMap = new Map();
+  for (const text of sources) {
+    SECTION_RE.lastIndex = 0;
+    let match;
+    while ((match = SECTION_RE.exec(text)) !== null) {
+      const normalized = normalizeSectionName(match[1]);
+      if (!normalized) continue;
+      const key = normalized.toLowerCase();
+      if (!sectionMap.has(key)) {
+        sectionMap.set(key, normalized);
+      }
+      if (sectionMap.size >= MAX_SECTIONS_IN_ALERT) break;
+    }
+    if (sectionMap.size >= MAX_SECTIONS_IN_ALERT) break;
+  }
+  const sections = Array.from(sectionMap.values());
+
+  // 2. Collect unique positive USD ticket prices within a sane ticket range ($1–$10,000).
+  const priceSet = new Set();
+  for (const text of sources) {
+    PRICE_RE.lastIndex = 0;
+    let match;
+    while ((match = PRICE_RE.exec(text)) !== null) {
+      const value = Number(match[1].replace(/,/g, ''));
+      if (Number.isFinite(value) && value >= 1 && value <= 10_000) {
+        priceSet.add(Math.round(value * 100) / 100);
+      }
+    }
+  }
+  const prices = Array.from(priceSet).sort((a, b) => a - b);
+  let priceRange = null;
+  if (prices.length === 1) {
+    priceRange = formatUsd(prices[0]);
+  } else if (prices.length > 1) {
+    priceRange = `${formatUsd(prices[0])}–${formatUsd(prices[prices.length - 1])}`;
+  }
+
+  // 3. Extract seat-count hints (prefer explicit text/DOM counts; fall back to DOM seat nodes).
+  // Check DOM hints first (e.g. per-section badges), then bodyText to avoid double-counting.
+  const extractCountsFromText = (text) => {
+    const found = [];
+    for (const pattern of SEAT_COUNT_PATTERNS) {
+      pattern.lastIndex = 0;
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        const count = Number(match[1]);
+        if (Number.isInteger(count) && count > 0 && count <= 5000) {
+          found.push(count);
+        }
+      }
+    }
+    return found;
+  };
+
+  let counts = [];
+  if (Array.isArray(domHints) && domHints.length > 0) {
+    counts = domHints.flatMap((h) => (typeof h === 'string' ? extractCountsFromText(h) : []));
+  }
+  if (counts.length === 0 && typeof bodyText === 'string') {
+    counts = extractCountsFromText(bodyText);
+  }
+
+  let seatCount = null;
+  if (counts.length === 1) {
+    seatCount = counts[0];
+  } else if (counts.length > 1) {
+    // If the largest reported number equals the sum of the rest, it is already an overall total.
+    const sorted = [...counts].sort((a, b) => b - a);
+    const restSum = sorted.slice(1).reduce((acc, n) => acc + n, 0);
+    seatCount = sorted[0] === restSum ? sorted[0] : sorted[0] + restSum;
+  } else if (Number.isInteger(availableSeatElements) && availableSeatElements > 0) {
+    seatCount = availableSeatElements;
+  }
+
+  const seatCountText =
+    seatCount !== null
+      ? `${seatCount} ${seatCount === 1 ? 'seat' : 'seats'} available`
+      : null;
+
+  const details = {
+    sections,
+    prices,
+    priceRange,
+    seatCount,
+    seatCountText,
+  };
+
+  const summary = formatAvailabilityDetails(details);
+  return summary ? { ...details, summary } : null;
+}
+
+/**
+ * Formats extracted availability details into a compact single-line hint string
+ * suitable for desktop notifications, ntfy.sh pushes, and dashboard summaries.
+ */
+export function formatAvailabilityDetails(details) {
+  if (!details) return '';
+  const parts = [];
+  if (Array.isArray(details.sections) && details.sections.length > 0) {
+    const label = details.sections.length === 1 ? 'Section' : 'Sections';
+    parts.push(`${label}: ${details.sections.join(', ')}`);
+  }
+  if (details.priceRange) {
+    const label = details.prices?.length > 1 ? 'Prices' : 'Price';
+    parts.push(`${label}: ${details.priceRange}`);
+  }
+  if (details.seatCountText) {
+    parts.push(details.seatCountText);
+  }
+  return parts.join(' · ');
+}
+
 /**
  * Returns true if at least two distinct SCFTA seat-map legend terms appear in the page text.
  */
@@ -88,6 +264,7 @@ export function classifyPageSnapshot(snapshot = {}) {
     title = '',
     bodyText = '',
     positiveSignals = [],
+    availabilityDetails: rawAvailability = null,
     timedOut = false,
     errorReason = '',
   } = snapshot;
@@ -137,10 +314,19 @@ export function classifyPageSnapshot(snapshot = {}) {
     const cleanSignals = Array.from(signalSet);
 
     if (cleanSignals.length > 0) {
+      const availabilityDetails = extractAvailabilityDetails({
+        bodyText,
+        domHints: rawAvailability?.domHints,
+        availableSeatElements: rawAvailability?.availableSeatElements,
+      });
+      const baseSummary = `Tickets may be available (${cleanSignals.slice(0, 3).join(', ')})`;
       return {
         state: STATES.AVAILABLE,
-        summary: `Tickets may be available (${cleanSignals.slice(0, 3).join(', ')}).`,
+        summary: availabilityDetails?.summary
+          ? `${baseSummary} — ${availabilityDetails.summary}.`
+          : `${baseSummary}.`,
         positiveSignals: cleanSignals,
+        availabilityDetails,
       };
     }
 

@@ -472,3 +472,117 @@ test('end-to-end integration: sold-out DOM drives detector.js -> watcher.js SOLD
     chromeMock.restore();
   }
 });
+
+test('detector.js extracts section/price DOM hints and available seat nodes, and feeds them to all alert channels', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  const fetchCalls = [];
+  chromeMock.install();
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+
+  try {
+    await saveSettings({
+      ntfyTopic: 'ffxiv-seat-details-topic',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/999/secret',
+      autoFocusOnAlert: false,
+    });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    const priceSelect = new FakeElement('select', {
+      attributes: { name: 'priceLevel' },
+      children: [
+        new FakeElement('option', { innerText: 'Select a price level' }),
+        new FakeElement('option', { innerText: 'Orchestra Center — $179.00' }),
+        new FakeElement('option', { innerText: 'Balcony — $69.00' }),
+        new FakeElement('option', { innerText: 'Terrace — $119.00', disabled: true }),
+      ],
+    });
+
+    const svgMap = new FakeElement('svg', {
+      children: [
+        new FakeElement('path', {
+          className: 'section available',
+          attributes: { 'aria-label': 'Loge Left - $139.00' },
+          rect: { width: 100, height: 60 },
+        }),
+        new FakeElement('circle', {
+          className: 'seat available',
+          rect: { width: 12, height: 12 },
+        }),
+        new FakeElement('circle', {
+          className: 'seat available',
+          rect: { width: 12, height: 12 },
+        }),
+        new FakeElement('circle', {
+          className: 'seat available',
+          style: { display: 'none' }, // hidden -> should not be counted
+          rect: { width: 12, height: 12 },
+        }),
+      ],
+    });
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nSelect your seats below.`,
+      elements: [priceSelect, svgMap],
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(3_000);
+
+    // Snapshot captured DOM hints (skipping disabled/placeholder options) and 2 visible seat nodes.
+    const snapshot = detector.getResults()[0];
+    assert.equal(snapshot.availabilityDetails.availableSeatElements, 2);
+    assert.ok(snapshot.availabilityDetails.domHints.includes('Loge Left - $139.00'));
+    assert.ok(snapshot.availabilityDetails.domHints.includes('Orchestra Center — $179.00'));
+    assert.ok(snapshot.availabilityDetails.domHints.includes('Balcony — $69.00'));
+    assert.ok(!snapshot.availabilityDetails.domHints.some((h) => /Terrace|Select a price/.test(h)));
+
+    // Desktop notification includes sections, price range, and seat count.
+    const desktopMsg = chromeMock.notifications[0].options.message;
+    assert.match(desktopMsg, /Sections: Loge Left, Orchestra Center, Balcony/);
+    assert.match(desktopMsg, /Prices: \$69–\$179/);
+    assert.match(desktopMsg, /2 seats available/);
+
+    // ntfy.sh payload includes the extracted details + target URL.
+    const ntfyCall = fetchCalls.find((c) => c.url === 'https://ntfy.sh/');
+    assert.ok(ntfyCall);
+    assert.match(ntfyCall.body.message, /Sections: Loge Left, Orchestra Center, Balcony/);
+    assert.match(ntfyCall.body.message, /Prices: \$69–\$179/);
+    assert.match(ntfyCall.body.message, /2 seats available/);
+
+    // Discord embed includes structured inline fields.
+    const discordCall = fetchCalls.find((c) => c.url.includes('discord.com/api/webhooks/'));
+    assert.ok(discordCall);
+    assert.deepEqual(discordCall.body.embeds[0].fields, [
+      { name: 'Sections', value: 'Loge Left, Orchestra Center, Balcony', inline: true },
+      { name: 'Price Range', value: '$69–$179', inline: true },
+      { name: 'Availability', value: '2 seats available', inline: true },
+    ]);
+
+    // Persisted state stores the compact summary for renotify reminders.
+    const state = await getState();
+    assert.equal(
+      state.lastAvailabilitySummary,
+      'Sections: Loge Left, Orchestra Center, Balcony · Prices: $69–$179 · 2 seats available'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});

@@ -65,6 +65,37 @@
     '[class*="ticket-quantity" i]',
   ].join(',');
 
+  // CSS selectors for section/price-tier containers and labels used to enrich AVAILABLE alerts.
+  const AVAILABILITY_HINT_SELECTOR = [
+    'svg .section.available',
+    '[class*="section" i][class*="available" i]',
+    '[class*="price-level" i]',
+    '[class*="pricelevel" i]',
+    '[class*="zone-list" i] li',
+    '[class*="zone-item" i]',
+    '[data-section]',
+    '[data-zone]',
+    '[data-price-level]',
+  ].join(',');
+
+  // Dropdown options that list available price tiers, sections, or seating zones.
+  const AVAILABILITY_OPTION_SELECTOR = [
+    'select[name*="price" i] option',
+    'select[name*="section" i] option',
+    'select[name*="zone" i] option',
+  ].join(',');
+
+  // Individual rendered available seat nodes (fallback seat-count hint when no text count exists).
+  const AVAILABLE_SEAT_NODE_SELECTOR = [
+    'svg .seat.available',
+    '[class*="seat" i][class*="available" i]',
+    '[data-seat-status="available" i]',
+  ].join(',');
+
+  const PLACEHOLDER_OPTION_RE = /^(select|choose|pick|any|all)\b/i;
+  const MAX_DOM_HINTS = 30;
+  const MAX_DOM_HINT_LEN = 120;
+
   // Hold positive availability signals for 2.5s before finishing so a slow SPA
   // hydration that briefly renders seat chrome before the "no tickets" banner doesn't false-alarm.
   const POSITIVE_GRACE_MS = 2500;
@@ -156,6 +187,55 @@
     return Array.from(signals);
   }
 
+  /**
+   * Extracts bounded section, price-tier, and available-seat DOM hints to enrich
+   * AVAILABLE alerts (parsed and deduplicated in `shared/classifier.js`).
+   */
+  function collectAvailabilityDetails() {
+    const hints = new Set();
+
+    function addHint(raw) {
+      if (hints.size >= MAX_DOM_HINTS) return;
+      const cleaned = String(raw || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleaned || cleaned.length > MAX_DOM_HINT_LEN) return;
+      hints.add(cleaned);
+    }
+
+    const hintEls = document.querySelectorAll(AVAILABILITY_HINT_SELECTOR);
+    for (const el of hintEls) {
+      if (hints.size >= MAX_DOM_HINTS) break;
+      if (!isElementVisible(el)) continue;
+      addHint(el.getAttribute('data-section'));
+      addHint(el.getAttribute('data-zone'));
+      addHint(el.getAttribute('data-price-level'));
+      addHint(el.getAttribute('aria-label'));
+      addHint(el.innerText || el.textContent);
+    }
+
+    const optionEls = document.querySelectorAll(AVAILABILITY_OPTION_SELECTOR);
+    for (const opt of optionEls) {
+      if (hints.size >= MAX_DOM_HINTS) break;
+      if (opt.disabled || opt.getAttribute('aria-disabled') === 'true') continue;
+      if (opt.parentElement && !isElementVisible(opt.parentElement)) continue;
+      const text = (opt.innerText || opt.textContent || opt.label || '').replace(/\s+/g, ' ').trim();
+      if (!text || PLACEHOLDER_OPTION_RE.test(text)) continue;
+      addHint(text);
+    }
+
+    let availableSeatElements = 0;
+    const seatNodes = document.querySelectorAll(AVAILABLE_SEAT_NODE_SELECTOR);
+    for (const node of seatNodes) {
+      if (isElementVisible(node)) availableSeatElements += 1;
+    }
+
+    return {
+      domHints: Array.from(hints),
+      availableSeatElements,
+    };
+  }
+
   /** Serializes a bounded snapshot of the current page to send to the background classifier. */
   function buildSnapshot(checkId, timedOut) {
     // Truncate bodyText at 20k chars to keep Chrome runtime messages lightweight.
@@ -166,6 +246,7 @@
       title: document.title || '',
       bodyText,
       positiveSignals: collectPositiveSignals(bodyText),
+      availabilityDetails: collectAvailabilityDetails(),
       timedOut,
     };
   }

@@ -15,6 +15,7 @@
 - [x] **Commit Current Milestone**: Reviewed `git status`, verified no personal `ntfy.sh` topics or Discord webhook URLs are present, and committed the MV3 extension, commented source files, unit tests, `.gitignore`, `docs/`, and updated `README.md`.
 - [x] **Live Smoke Test on SCFTA**: Verified `SOLD_OUT` detection, `OK` badge, and history logging on `https://seatme.scfta.org/single/33058`; temporarily tested live `AVAILABLE` detection (D2M seat map / 3D canvas), auto-focus/alarm stop behavior, and phone (`ntfy.sh`) & Discord webhook alerts against on-sale event `https://seatme.scfta.org/single/31718` (including fixing UTF-8 `ntfy.sh` JSON publishing & topic URL sanitization), then restored `33058`.
 - [x] **Expanded Automated Tests**: Added zero-dependency Node.js unit/integration tests for `watcher.js` state transitions (`tests/watcher.test.mjs` with mocked `chrome.*` APIs in `tests/helpers/chrome-mock.mjs`) and `detector.js` DOM signal extraction, grace period, and watcher integration (`tests/detector.test.mjs` with `tests/helpers/dom-mock.mjs`) — 47/47 passing via `node --test`.
+- [x] **Seat Availability Details in Alerts**: Extracted section/price-tier hints, USD price ranges, and seat-count hints from live DOM elements (`detector.js`) and page text (`classifier.js`, filtering out FFXIV "Orchestra Concert" title and `$0` cart false positives) and included them in desktop notifications (plus 1-minute renotify reminders), `ntfy.sh` pushes, and structured Discord webhook embed fields — 51/51 tests passing via `node --test`.
 
 ## Next Steps (Immediate Verification & Rollout)
 - [ ] **Test Edge-Case Variances**: Test against different variances shown in the conversation 'laywer by laer code explanation'.
@@ -23,6 +24,5 @@
 
 ## Future Enhancements (Post-MVP)
 - [ ] **Remote Queue-it Alerts & Auto-Resume**: Optionally forward `IN_QUEUE` alerts to `ntfy.sh` / Discord and ensure smooth automatic re-checking as soon as Queue-it redirects back to the seat page.
-- [ ] **Seat Availability Details in Alerts**: Extract and include detected section/price-tier or seat count hints in desktop, `ntfy.sh`, and Discord alerts when `AVAILABLE` fires.
 - [ ] **Diagnostics Snapshot for Markup Changes**: Add a popup action to copy the latest sanitized DOM/signal snapshot when `CHANGED_UNKNOWN` or `ERROR` occurs so selector updates are fast if SCFTA changes its page structure.
 - [ ] **Packaging Script**: Add a simple script to bundle `extension/` into a versioned `.zip` archive in `dist/` for easy backup or sharing.

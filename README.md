@@ -16,7 +16,7 @@ A Manifest V3 Chrome / Edge browser extension that monitors the Segerstrom Cente
 - **PC keep-awake (`chrome.power`)**: Optionally prevents your computer from going to sleep while watching (your monitor can still turn off) and releases automatically when paused.
 - **Queue-it safe**: Detects `*.queue-it.net` / `queue.scfta.org` redirects or waiting-room screens and **pauses reloads** automatically so you never lose your spot in line.
 - **5-state page detection**: Distinguishes `SOLD_OUT`, `AVAILABLE` (positive seat map / buy controls detected), `CHANGED_UNKNOWN` (soft warning if the "no tickets" message disappears without recognized seat UI), `IN_QUEUE`, and `ERROR` (retried with capped exponential backoff + jitter).
-- **Dashboard & multi-channel alerts**: Live toolbar badge, rolling history of up to 50 checks, persistent desktop notifications with one-click tab focus and silence actions, optional auto-focus of the ticket tab, plus optional **`ntfy.sh`** phone push and **Discord webhook** alerts.
+- **Dashboard & multi-channel alerts**: Live toolbar badge, rolling history of up to 50 checks, persistent desktop notifications with one-click tab focus and silence actions, optional auto-focus of the ticket tab, plus optional **`ntfy.sh`** phone push and **Discord webhook** alerts — automatically enriched with detected seating sections, price ranges, and seat-count hints when tickets appear.
 
 ---
 

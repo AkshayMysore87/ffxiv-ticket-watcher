@@ -179,7 +179,8 @@ test('AVAILABLE result stops reloads, fires multi-channel alerts, focuses tab, r
       checkId: checking.pendingCheckId,
       url: TARGET_URL,
       title: 'FINAL FANTASY XIV - Eorzean Symphony',
-      bodyText: 'FINAL FANTASY XIV ORCHESTRA CONCERT 2027\nSelect seats below.',
+      bodyText:
+        'FINAL FANTASY XIV ORCHESTRA CONCERT 2027\nOrchestra Center $169.00\nBalcony $69.00\n5 seats available',
       positiveSignals: ['3D seat map canvas', 'seat map'],
       timedOut: false,
     });
@@ -188,6 +189,10 @@ test('AVAILABLE result stops reloads, fires multi-channel alerts, focuses tab, r
     assert.equal(availState.status, STATES.AVAILABLE);
     assert.equal(availState.alarmActive, true);
     assert.equal(availState.alarmMode, 'available');
+    assert.equal(
+      availState.lastAvailabilitySummary,
+      'Sections: Orchestra Center, Balcony · Prices: $69–$169 · 5 seats available'
+    );
     assert.equal(availState.nextCheckAt, null);
     assert.equal(availState.pendingCheckId, null);
 
@@ -199,10 +204,13 @@ test('AVAILABLE result stops reloads, fires multi-channel alerts, focuses tab, r
       periodInMinutes: 1,
     });
 
-    // Toolbar badge, desktop notification, offscreen audio, ntfy & Discord all triggered.
+    // Toolbar badge, desktop notification, offscreen audio, ntfy & Discord all triggered with seat details.
     assert.equal(mock.badge.text, 'GO!');
     assert.equal(mock.notifications.length, 1);
     assert.equal(mock.notifications[0].id, 'ffxiv-alert-available');
+    assert.match(mock.notifications[0].options.message, /Sections: Orchestra Center, Balcony/);
+    assert.match(mock.notifications[0].options.message, /Prices: \$69–\$169/);
+    assert.match(mock.notifications[0].options.message, /5 seats available/);
     assert.equal(mock.offscreenOpen, true);
     assert.ok(
       mock.runtimeMessages.some(
@@ -210,28 +218,34 @@ test('AVAILABLE result stops reloads, fires multi-channel alerts, focuses tab, r
       )
     );
     assert.equal(fetchCalls.length, 2);
-    assert.ok(fetchCalls.some((c) => c.url === 'https://ntfy.sh/'));
-    assert.ok(
-      fetchCalls.some((c) => c.url === 'https://discord.com/api/webhooks/12345/token')
+    const ntfyCall = fetchCalls.find((c) => c.url === 'https://ntfy.sh/');
+    const discordCall = fetchCalls.find(
+      (c) => c.url === 'https://discord.com/api/webhooks/12345/token'
     );
+    assert.ok(ntfyCall);
+    assert.ok(discordCall);
+    assert.match(JSON.parse(ntfyCall.init.body).message, /Prices: \$69–\$169/);
+    assert.equal(JSON.parse(discordCall.init.body).embeds[0].fields.length, 3);
 
     // Auto-focus brought tab and window to front.
     assert.equal(mock.tabs.get(tabId).active, true);
     assert.ok(mock.updatedWindows.some((w) => w.props.focused === true));
 
-    // Renotify alarm sends a reminder while alarmActive is true.
+    // Renotify alarm includes the detected seat availability summary while alarmActive is true.
     await handleRenotifyAlarm();
     assert.equal(mock.notifications.length, 2);
     assert.equal(mock.notifications[1].id, 'ffxiv-renotify');
+    assert.match(mock.notifications[1].options.message, /Sections: Orchestra Center, Balcony/);
 
     // Handshake is suppressed while alarm is ringing.
     const suppressed = await handleDetectorHandshake(tabId, TARGET_URL);
     assert.deepEqual(suppressed, { shouldInspect: false, alarmActive: true });
 
-    // Silencing stops audio, clears renotify, resets alarmActive, but preserves AVAILABLE status.
+    // Silencing stops audio, clears renotify & cached availability summary, resets alarmActive, preserves AVAILABLE.
     const silenced = await silenceAlarm();
     assert.equal(silenced.alarmActive, false);
     assert.equal(silenced.alarmMode, null);
+    assert.equal(silenced.lastAvailabilitySummary, null);
     assert.equal(silenced.status, STATES.AVAILABLE);
     assert.equal(mock.alarms.has(ALARMS.RENOTIFY), false);
     assert.equal(mock.offscreenOpen, false);

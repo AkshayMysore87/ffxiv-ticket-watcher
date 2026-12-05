@@ -6,6 +6,7 @@
  *   - Optional remote alerts via ntfy.sh push and Discord webhooks
  */
 import { MSG, STATES } from '../shared/constants.js';
+import { formatAvailabilityDetails } from '../shared/classifier.js';
 
 const OFFSCREEN_URL = 'src/offscreen/offscreen.html';
 
@@ -89,6 +90,42 @@ export async function stopAlarmAudio() {
   }
 }
 
+/** Appends formatted availability hints to a notification body unless already included. */
+function appendAvailabilityLine(message, availabilityDetails) {
+  const detailsText = availabilityDetails?.summary || formatAvailabilityDetails(availabilityDetails);
+  if (!detailsText) return message;
+  if (String(message || '').includes(detailsText)) return message;
+  return `${message}\n${detailsText}`;
+}
+
+/** Builds structured Discord embed fields for detected section, price, and seat-count hints. */
+function buildDiscordAvailabilityFields(availabilityDetails) {
+  if (!availabilityDetails) return [];
+  const fields = [];
+  if (Array.isArray(availabilityDetails.sections) && availabilityDetails.sections.length > 0) {
+    fields.push({
+      name: availabilityDetails.sections.length === 1 ? 'Section' : 'Sections',
+      value: availabilityDetails.sections.join(', '),
+      inline: true,
+    });
+  }
+  if (availabilityDetails.priceRange) {
+    fields.push({
+      name: availabilityDetails.prices?.length > 1 ? 'Price Range' : 'Price',
+      value: availabilityDetails.priceRange,
+      inline: true,
+    });
+  }
+  if (availabilityDetails.seatCountText) {
+    fields.push({
+      name: 'Availability',
+      value: availabilityDetails.seatCountText,
+      inline: true,
+    });
+  }
+  return fields;
+}
+
 /** Displays a Chrome desktop notification with optional "Open Ticket Tab" / "Silence Alarm" buttons. */
 export async function showDesktopNotification({
   id,
@@ -96,12 +133,13 @@ export async function showDesktopNotification({
   message,
   requireInteraction = true,
   includeButtons = true,
+  availabilityDetails = null,
 }) {
   const options = {
     type: 'basic',
     iconUrl: chrome.runtime.getURL('icons/icon128.png'),
     title,
-    message,
+    message: appendAvailabilityLine(message, availabilityDetails),
     priority: 2,
     requireInteraction,
   };
@@ -124,11 +162,19 @@ const NTFY_PRIORITY = Object.freeze({
 });
 
 /** Sends a push notification to an optional user-configured ntfy.sh topic. */
-export async function sendNtfyPush({ topic, title, message, clickUrl, priority = 'urgent' }) {
+export async function sendNtfyPush({
+  topic,
+  title,
+  message,
+  clickUrl,
+  priority = 'urgent',
+  availabilityDetails = null,
+}) {
   if (!topic) return { skipped: true };
   try {
     const numericPriority =
       typeof priority === 'number' ? priority : (NTFY_PRIORITY[priority] ?? 5);
+    const enrichedMessage = appendAvailabilityLine(message, availabilityDetails);
     // Publish as JSON to the ntfy root endpoint so UTF-8 titles (e.g., em dashes)
     // never violate Fetch's ISO-8859-1 HTTP header ByteString restriction.
     const res = await fetch('https://ntfy.sh/', {
@@ -137,7 +183,7 @@ export async function sendNtfyPush({ topic, title, message, clickUrl, priority =
       body: JSON.stringify({
         topic,
         title,
-        message: `${message}\n${clickUrl}`,
+        message: `${enrichedMessage}\n${clickUrl}`,
         priority: numericPriority,
         tags: numericPriority >= 5 ? ['rotating_light', 'musical_note'] : ['warning'],
         click: clickUrl,
@@ -151,22 +197,30 @@ export async function sendNtfyPush({ topic, title, message, clickUrl, priority =
 }
 
 /** Posts a formatted rich embed to an optional user-configured Discord webhook URL. */
-export async function sendDiscordWebhook({ webhookUrl, title, message, targetUrl, color }) {
+export async function sendDiscordWebhook({
+  webhookUrl,
+  title,
+  message,
+  targetUrl,
+  color,
+  availabilityDetails = null,
+}) {
   if (!webhookUrl) return { skipped: true };
   try {
+    const fields = buildDiscordAvailabilityFields(availabilityDetails);
+    const embed = {
+      title,
+      description: `${message}\n\n[Open SCFTA Seat Page](${targetUrl})`,
+      color: color ?? 0x16a34a,
+      timestamp: new Date().toISOString(),
+    };
+    if (fields.length > 0) {
+      embed.fields = fields;
+    }
     const res = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        embeds: [
-          {
-            title,
-            description: `${message}\n\n[Open SCFTA Seat Page](${targetUrl})`,
-            color: color ?? 0x16a34a,
-            timestamp: new Date().toISOString(),
-          },
-        ],
-      }),
+      body: JSON.stringify({ embeds: [embed] }),
     });
     if (!res.ok) return { ok: false, error: `Discord HTTP ${res.status}` };
     return { ok: true };
@@ -179,7 +233,15 @@ export async function sendDiscordWebhook({ webhookUrl, title, message, targetUrl
  * Fans out an alert concurrently across all enabled channels (desktop, audio,
  * ntfy.sh, Discord) and returns per-channel status for UI feedback on test alerts.
  */
-export async function dispatchAlert({ mode, title, message, settings, targetUrl, isTest = false }) {
+export async function dispatchAlert({
+  mode,
+  title,
+  message,
+  settings,
+  targetUrl,
+  isTest = false,
+  availabilityDetails = null,
+}) {
   const isUrgent = mode === 'available' || mode === 'test';
   // Green for available tickets, amber for unknown page change, blue for test alerts.
   const embedColor = mode === 'available' ? 0x16a34a : mode === 'changed' ? 0xd97706 : 0x3b82f6;
@@ -191,6 +253,7 @@ export async function dispatchAlert({ mode, title, message, settings, targetUrl,
       message,
       requireInteraction: !isTest,
       includeButtons: !isTest,
+      availabilityDetails,
     }),
     settings.soundEnabled
       ? startAlarmAudio(isTest ? 'test' : mode, settings.soundVolume)
@@ -201,6 +264,7 @@ export async function dispatchAlert({ mode, title, message, settings, targetUrl,
       message,
       clickUrl: targetUrl,
       priority: isUrgent ? 'urgent' : 'high',
+      availabilityDetails,
     }),
     sendDiscordWebhook({
       webhookUrl: settings.discordWebhookUrl,
@@ -208,6 +272,7 @@ export async function dispatchAlert({ mode, title, message, settings, targetUrl,
       message,
       targetUrl,
       color: embedColor,
+      availabilityDetails,
     }),
   ];
 

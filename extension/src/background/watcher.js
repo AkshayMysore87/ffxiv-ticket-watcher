@@ -114,7 +114,11 @@ async function clearCheckAlarms() {
 export async function silenceAlarm() {
   await chrome.alarms.clear(ALARMS.RENOTIFY);
   await stopAlarmAudio();
-  const state = await updateState({ alarmActive: false, alarmMode: null });
+  const state = await updateState({
+    alarmActive: false,
+    alarmMode: null,
+    lastAvailabilitySummary: null,
+  });
   await updateBadge(state.status, false);
   return state;
 }
@@ -136,6 +140,7 @@ export async function pauseWatching() {
     pendingCheckStartedAt: null,
     alarmActive: false,
     alarmMode: null,
+    lastAvailabilitySummary: null,
   });
   await updateBadge(state.status, false);
   return state;
@@ -151,6 +156,7 @@ export async function startWatching() {
     enabled: true,
     alarmActive: false,
     alarmMode: null,
+    lastAvailabilitySummary: null,
     consecutiveErrors: 0,
   });
   return runCheck();
@@ -273,7 +279,14 @@ async function applyClassification(classification, url, settings, state) {
 
   // Positive ticket availability: stop reloads and fire full multi-channel alarm.
   if (classification.state === STATES.AVAILABLE) {
-    return triggerTicketAlarm('available', classification.summary, checkCount, now, settings);
+    return triggerTicketAlarm(
+      'available',
+      classification.summary,
+      checkCount,
+      now,
+      settings,
+      classification.availabilityDetails || null
+    );
   }
 
   // Sold-out copy vanished without recognized seat UI: stop reloads so user can inspect,
@@ -318,7 +331,14 @@ async function applyClassification(classification, url, settings, state) {
  * dispatches all configured alerts, and (for `available`) starts a 1-minute
  * re-notification reminder plus optional tab auto-focus.
  */
-async function triggerTicketAlarm(mode, summary, checkCount, now, settings) {
+async function triggerTicketAlarm(
+  mode,
+  summary,
+  checkCount,
+  now,
+  settings,
+  availabilityDetails = null
+) {
   await clearCheckAlarms();
   const isAvailable = mode === 'available';
   const status = isAvailable ? STATES.AVAILABLE : STATES.CHANGED_UNKNOWN;
@@ -337,6 +357,7 @@ async function triggerTicketAlarm(mode, summary, checkCount, now, settings) {
     pendingCheckStartedAt: null,
     alarmActive: true,
     alarmMode: mode,
+    lastAvailabilitySummary: availabilityDetails?.summary || null,
   });
   await updateBadge(status, true);
 
@@ -346,6 +367,7 @@ async function triggerTicketAlarm(mode, summary, checkCount, now, settings) {
     message: summary,
     settings,
     targetUrl: settings.targetUrl,
+    availabilityDetails,
   });
 
   if (isAvailable) {
@@ -455,10 +477,13 @@ export async function handleRenotifyAlarm() {
     await chrome.alarms.clear(ALARMS.RENOTIFY);
     return;
   }
+  const reminderMessage = state.lastAvailabilitySummary
+    ? `${state.lastAvailabilitySummary}\nCheck the open SCFTA tab to see available seats.`
+    : 'Check the open SCFTA tab to see available seats.';
   await showDesktopNotification({
     id: 'ffxiv-renotify',
     title: 'FFXIV Tickets — Still Waiting for You!',
-    message: 'Check the open SCFTA tab to see available seats.',
+    message: reminderMessage,
     requireInteraction: true,
     includeButtons: true,
   });

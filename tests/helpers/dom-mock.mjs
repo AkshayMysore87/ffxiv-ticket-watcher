@@ -126,7 +126,9 @@ export class FakeElement {
     this.parentElement = null;
     this.disabled = Boolean(opts.disabled);
     this.innerText = opts.innerText ?? opts.text ?? '';
+    this.textContent = opts.textContent ?? this.innerText;
     this.value = opts.value ?? '';
+    this.label = opts.label ?? '';
     this.style = {
       display: 'block',
       visibility: 'visible',
