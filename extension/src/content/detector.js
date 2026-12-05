@@ -66,9 +66,10 @@
   ].join(',');
 
   // CSS selectors for section/price-tier containers and labels used to enrich AVAILABLE alerts.
+  // Avoid `[class*="available"]` substring matching because "unavailable" contains "available".
   const AVAILABILITY_HINT_SELECTOR = [
     'svg .section.available',
-    '[class*="section" i][class*="available" i]',
+    '.section.available',
     '[class*="price-level" i]',
     '[class*="pricelevel" i]',
     '[class*="zone-list" i] li',
@@ -88,9 +89,13 @@
   // Individual rendered available seat nodes (fallback seat-count hint when no text count exists).
   const AVAILABLE_SEAT_NODE_SELECTOR = [
     'svg .seat.available',
-    '[class*="seat" i][class*="available" i]',
+    '.seat.available',
     '[data-seat-status="available" i]',
   ].join(',');
+
+  // SCFTA D2M overview map (`areamap`) SVG section paths for open-section counts (e.g. 9 of 15).
+  const AVAILABLE_SECTION_NODE_SELECTOR = 'svg .section.available';
+  const TOTAL_SECTION_NODE_SELECTOR = 'svg .section';
 
   const PLACEHOLDER_OPTION_RE = /^(select|choose|pick|any|all)\b/i;
   const MAX_DOM_HINTS = 30;
@@ -230,9 +235,23 @@
       if (isElementVisible(node)) availableSeatElements += 1;
     }
 
+    let availableSectionElements = 0;
+    const availableSectionNodes = document.querySelectorAll(AVAILABLE_SECTION_NODE_SELECTOR);
+    for (const node of availableSectionNodes) {
+      if (isElementVisible(node)) availableSectionElements += 1;
+    }
+
+    let totalSectionElements = 0;
+    const totalSectionNodes = document.querySelectorAll(TOTAL_SECTION_NODE_SELECTOR);
+    for (const node of totalSectionNodes) {
+      if (isElementVisible(node)) totalSectionElements += 1;
+    }
+
     return {
       domHints: Array.from(hints),
       availableSeatElements,
+      availableSectionElements,
+      totalSectionElements,
     };
   }
 

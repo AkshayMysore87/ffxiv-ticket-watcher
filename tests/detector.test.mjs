@@ -586,3 +586,135 @@ test('detector.js extracts section/price DOM hints and available seat nodes, and
     chromeMock.restore();
   }
 });
+
+test('live SCFTA 31719 D2M areamap regression: counts 9 of 15 open sections, ignores unavailable paths & static section filter', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  const fetchCalls = [];
+  chromeMock.install();
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+
+  try {
+    await saveSettings({
+      ntfyTopic: 'ffxiv-live-regression',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/31719/token',
+      autoFocusOnAlert: false,
+    });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    // Exact SVG structure observed live on https://seatme.scfta.org/single/31719:
+    // 9 available paths + 6 unavailable paths (previously mis-matched by [class*="available"]).
+    const svgPaths = [];
+    for (let i = 1; i <= 9; i += 1) {
+      svgPaths.push(
+        new FakeElement('path', {
+          id: `areamap__G_${i}`,
+          className: `G_${i} section available none`,
+          rect: { width: 120, height: 80 },
+        })
+      );
+    }
+    for (let i = 10; i <= 15; i += 1) {
+      svgPaths.push(
+        new FakeElement('path', {
+          id: `areamap__G_${i}`,
+          className: `G_${i} section unavailable none`,
+          rect: { width: 120, height: 80 },
+        })
+      );
+    }
+
+    const d2mDom = [
+      new FakeElement('div', {
+        className: 'd2m-main',
+        attributes: { 'aria-label': 'Map viewer' },
+        rect: { width: 1200, height: 680 },
+      }),
+      new FakeElement('canvas', { rect: { width: 1200, height: 680 } }),
+      new FakeElement('svg', {
+        children: [new FakeElement('g', { children: svgPaths })],
+      }),
+    ];
+
+    const liveLikeBodyText = [
+      EVENT_HEADER,
+      'Sat, Jul 10, 2027 7:30PM Segerstrom Hall View Seat Map (PDF)',
+      'Choose Best Available',
+      'Filters',
+      'By price range:',
+      '$48.38',
+      '$270.38',
+      'Reset',
+      'Sections',
+      'All Sections',
+      'Orchestra',
+      'Orchestra Terrace',
+      'Terrace',
+      'Box Circle',
+      'Dress Circle',
+      'Promenade Circle',
+      'Grand Tier',
+      'Seats Selected',
+      '0',
+      'You do not currently have any seats in your cart for this performance.',
+      'ORDER NOW',
+      "Map 'areamap'",
+      '',
+      'GRAND TIER',
+      'Virtual View',
+      'No seats available',
+      'Close',
+    ].join('\n');
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: liveLikeBodyText,
+      elements: d2mDom,
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(3_000);
+
+    const snapshot = detector.getResults()[0];
+    assert.equal(snapshot.availabilityDetails.availableSectionElements, 9);
+    assert.equal(snapshot.availabilityDetails.totalSectionElements, 15);
+    assert.equal(snapshot.availabilityDetails.availableSeatElements, 0);
+
+    const state = await getState();
+    assert.equal(state.status, STATES.AVAILABLE);
+    assert.equal(state.lastAvailabilitySummary, 'Prices: $48.38–$270.38 · 9 of 15 sections open');
+
+    // Desktop notification has price range & open section count, and does NOT falsely list sold-out Grand Tier.
+    const desktopMsg = chromeMock.notifications[0].options.message;
+    assert.match(desktopMsg, /Prices: \$48\.38–\$270\.38 · 9 of 15 sections open/);
+    assert.doesNotMatch(desktopMsg, /Grand Tier/i);
+
+    // ntfy.sh & Discord embed match cleanly.
+    const ntfyCall = fetchCalls.find((c) => c.url === 'https://ntfy.sh/');
+    assert.match(ntfyCall.body.message, /Prices: \$48\.38–\$270\.38 · 9 of 15 sections open/);
+
+    const discordCall = fetchCalls.find((c) => c.url.includes('discord.com/api/webhooks/'));
+    assert.deepEqual(discordCall.body.embeds[0].fields, [
+      { name: 'Price Range', value: '$48.38–$270.38', inline: true },
+      { name: 'Availability', value: '9 of 15 sections open', inline: true },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});

@@ -29,14 +29,22 @@ const SEAT_LEGEND_PATTERNS = [
   /\bin cart\b/i,
 ];
 
-// Recognized concert-hall seating sections (Segerstrom Hall & standard Tessitura/SCFTA naming).
+// Recognized concert-hall seating sections (Segerstrom Hall, Concert Hall & standard SCFTA naming).
 // Negative lookahead prevents "Orchestra Concert" in the event title from matching as a section.
 const SECTION_RE =
-  /\b((?:orchestra(?!\s+concert\b)|terrace|loge|balcony|mezzanine|grand tier|dress circle|founders?\s*box|box\s*tier|parterre)(?:\s+(?:center|left|right|front|rear|pit|terrace|box|upper|lower|[A-Z](?=\b)))?|tier\s+[1-4]|price\s+(?:level|tier)\s+[A-Z0-9]+|zone\s+[A-Z0-9]+)\b/gi;
+  /\b((?:orchestra(?!\s+concert\b)|terrace|loge|balcony|mezzanine|grand tier|dress circle|box circle|promenade circle|founders?\s*box|box\s*tier|parterre)(?:\s+(?:center|left|right|front|rear|pit|terrace|box|upper|lower|[A-Z](?=\b)))?|tier\s+[1-4]|price\s+(?:level|tier)\s+[A-Z0-9]+|zone\s+[A-Z0-9]+)\b/gi;
 
 // Event title phrase stripped from bodyText before section scanning so "FFXIV Orchestra Concert"
 // is never misidentified as the "Orchestra" seating section.
 const EVENT_TITLE_STRIP_RE = /FINAL FANTASY XIV\s+ORCHESTRA(?:\s+CONCERT)?/gi;
+
+// SCFTA's static "Filters -> Sections -> All Sections" drawer lists every section of the hall
+// regardless of whether it has open seats; strip it before extracting available section names.
+const STATIC_SECTION_FILTER_RE =
+  /\bAll Sections\b[\s\S]*?(?=\bSeats Selected\b|\bORDER NOW\b|\bMap\s*'|$)/gi;
+
+// Hovered/selected unavailable section popup (e.g., "GRAND TIER\nVirtual View\nNo seats available").
+const UNAVAILABLE_SECTION_POPUP_RE = /[^\n]+\n(?:Virtual View\n)?No seats available\b/gi;
 
 // Ticket dollar amounts (e.g., $69, $129.50, $1,250.00).
 const PRICE_RE = /\$([1-9]\d{0,3}(?:,\d{3})*(?:\.\d{2})?)\b/g;
@@ -81,20 +89,30 @@ export function extractAvailabilityDetails({
   bodyText = '',
   domHints = [],
   availableSeatElements = 0,
+  availableSectionElements = 0,
+  totalSectionElements = 0,
 } = {}) {
-  const sources = [];
+  const domSources = [];
   if (Array.isArray(domHints)) {
     for (const hint of domHints) {
-      if (typeof hint === 'string' && hint.trim()) sources.push(hint.trim());
+      if (typeof hint === 'string' && hint.trim()) domSources.push(hint.trim());
     }
   }
-  if (typeof bodyText === 'string' && bodyText.trim()) {
-    sources.push(bodyText.replace(EVENT_TITLE_STRIP_RE, ' '));
-  }
+  const hasBodyText = typeof bodyText === 'string' && bodyText.trim().length > 0;
+  const priceSources = hasBodyText ? [...domSources, bodyText] : domSources;
+  const sectionSources = hasBodyText
+    ? [
+        ...domSources,
+        bodyText
+          .replace(EVENT_TITLE_STRIP_RE, ' ')
+          .replace(STATIC_SECTION_FILTER_RE, ' ')
+          .replace(UNAVAILABLE_SECTION_POPUP_RE, ' '),
+      ]
+    : domSources;
 
   // 1. Collect unique section / price-tier names (preserving DOM-first order).
   const sectionMap = new Map();
-  for (const text of sources) {
+  for (const text of sectionSources) {
     SECTION_RE.lastIndex = 0;
     let match;
     while ((match = SECTION_RE.exec(text)) !== null) {
@@ -112,7 +130,7 @@ export function extractAvailabilityDetails({
 
   // 2. Collect unique positive USD ticket prices within a sane ticket range ($1–$10,000).
   const priceSet = new Set();
-  for (const text of sources) {
+  for (const text of priceSources) {
     PRICE_RE.lastIndex = 0;
     let match;
     while ((match = PRICE_RE.exec(text)) !== null) {
@@ -172,12 +190,29 @@ export function extractAvailabilityDetails({
       ? `${seatCount} ${seatCount === 1 ? 'seat' : 'seats'} available`
       : null;
 
+  let sectionCountText = null;
+  if (Number.isInteger(availableSectionElements) && availableSectionElements > 0) {
+    if (
+      Number.isInteger(totalSectionElements) &&
+      totalSectionElements >= availableSectionElements
+    ) {
+      sectionCountText = `${availableSectionElements} of ${totalSectionElements} sections open`;
+    } else {
+      sectionCountText = `${availableSectionElements} ${
+        availableSectionElements === 1 ? 'section' : 'sections'
+      } open`;
+    }
+  }
+
   const details = {
     sections,
     prices,
     priceRange,
     seatCount,
     seatCountText,
+    availableSectionsCount: availableSectionElements > 0 ? availableSectionElements : null,
+    totalSectionsCount: totalSectionElements > 0 ? totalSectionElements : null,
+    sectionCountText,
   };
 
   const summary = formatAvailabilityDetails(details);
@@ -201,6 +236,8 @@ export function formatAvailabilityDetails(details) {
   }
   if (details.seatCountText) {
     parts.push(details.seatCountText);
+  } else if (details.sectionCountText) {
+    parts.push(details.sectionCountText);
   }
   return parts.join(' · ');
 }
@@ -318,6 +355,8 @@ export function classifyPageSnapshot(snapshot = {}) {
         bodyText,
         domHints: rawAvailability?.domHints,
         availableSeatElements: rawAvailability?.availableSeatElements,
+        availableSectionElements: rawAvailability?.availableSectionElements,
+        totalSectionElements: rawAvailability?.totalSectionElements,
       });
       const baseSummary = `Tickets may be available (${cleanSignals.slice(0, 3).join(', ')})`;
       return {

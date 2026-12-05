@@ -116,10 +116,12 @@ function buildDiscordAvailabilityFields(availabilityDetails) {
       inline: true,
     });
   }
-  if (availabilityDetails.seatCountText) {
+  const availabilityText =
+    availabilityDetails.seatCountText || availabilityDetails.sectionCountText;
+  if (availabilityText) {
     fields.push({
       name: 'Availability',
-      value: availabilityDetails.seatCountText,
+      value: availabilityText,
       inline: true,
     });
   }
