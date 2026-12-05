@@ -13,13 +13,12 @@
 - [x] **Verify Local Alerts**: Click **Test Alert** in the popup to confirm desktop notifications, offscreen alarm chime, volume level, and **Silence Alarm** behavior.
 - [x] **Long-Run Stability Check**: Leave **Start Watching** active across several intervals to confirm jittered reloads, keep-awake, and tab discard protection work smoothly with no false positives.
 - [x] **Commit Current Milestone**: Reviewed `git status`, verified no personal `ntfy.sh` topics or Discord webhook URLs are present, and committed the MV3 extension, commented source files, unit tests, `.gitignore`, `docs/`, and updated `README.md`.
+- [x] **Live Smoke Test on SCFTA**: Verified `SOLD_OUT` detection, `OK` badge, and history logging on `https://seatme.scfta.org/single/33058`; temporarily tested live `AVAILABLE` detection (D2M seat map / 3D canvas), auto-focus/alarm stop behavior, and phone (`ntfy.sh`) & Discord webhook alerts against on-sale event `https://seatme.scfta.org/single/31718` (including fixing UTF-8 `ntfy.sh` JSON publishing & topic URL sanitization), then restored `33058`.
 
 ## Next Steps (Immediate Verification & Rollout)
-- [ ] **Live Smoke Test on SCFTA**:
-  - Run **Check Now** on `https://seatme.scfta.org/single/33058` to verify `SOLD_OUT` detection, `OK` badge, and history logging.
-  - Temporarily test against another currently on-sale SCFTA `seatme.scfta.org/single/<id>` event to confirm live `AVAILABLE` detection (D2M seat map / buy controls) and auto-focus/alarm stop behavior, then restore `33058`.
-    - test if phone and discord integration works in those circumstances
-  - test against different variances shown in the conversation 'laywer by laer code explanation'
+- [ ] **Test Edge-Case Variances**: Test against different variances shown in the conversation 'laywer by laer code explanation'.
+- [ ] **Mobile & Managed Work Laptop Workarounds**: Think of workarounds for mobile and for a work laptop where browser extensions are managed by an organization.
+
 
 ## Future Enhancements (Post-MVP)
 - [ ] **Watch Multiple Performances / Event Page**: Support monitoring multiple SCFTA seat URLs (e.g., if a second Eorzean Symphony show is added) or watching the main event listing page for newly announced dates.

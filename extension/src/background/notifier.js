@@ -114,19 +114,34 @@ export async function showDesktopNotification({
   return { ok: true, id: notificationId };
 }
 
+const NTFY_PRIORITY = Object.freeze({
+  min: 1,
+  low: 2,
+  default: 3,
+  high: 4,
+  urgent: 5,
+  max: 5,
+});
+
 /** Sends a push notification to an optional user-configured ntfy.sh topic. */
 export async function sendNtfyPush({ topic, title, message, clickUrl, priority = 'urgent' }) {
   if (!topic) return { skipped: true };
   try {
-    const res = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+    const numericPriority =
+      typeof priority === 'number' ? priority : (NTFY_PRIORITY[priority] ?? 5);
+    // Publish as JSON to the ntfy root endpoint so UTF-8 titles (e.g., em dashes)
+    // never violate Fetch's ISO-8859-1 HTTP header ByteString restriction.
+    const res = await fetch('https://ntfy.sh/', {
       method: 'POST',
-      headers: {
-        Title: title,
-        Priority: priority,
-        Tags: priority === 'urgent' ? 'rotating_light,musical_note' : 'warning',
-        Click: clickUrl,
-      },
-      body: `${message}\n${clickUrl}`,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        topic,
+        title,
+        message: `${message}\n${clickUrl}`,
+        priority: numericPriority,
+        tags: numericPriority >= 5 ? ['rotating_light', 'musical_note'] : ['warning'],
+        click: clickUrl,
+      }),
     });
     if (!res.ok) return { ok: false, error: `ntfy HTTP ${res.status}` };
     return { ok: true };

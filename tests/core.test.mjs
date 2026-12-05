@@ -16,6 +16,7 @@ import {
   computeWatchdogMinutes,
 } from '../extension/src/shared/scheduler.js';
 import { normalizeSettings } from '../extension/src/shared/storage.js';
+import { sendNtfyPush } from '../extension/src/background/notifier.js';
 
 // --- URL matching & Queue-it detection ---
 
@@ -220,4 +221,51 @@ test('normalizeSettings clamps numeric inputs and sanitizes URLs safely', () => 
     validDiscord.discordWebhookUrl,
     'https://discord.com/api/webhooks/12345/abcdef'
   );
+});
+
+test('normalizeSettings extracts bare ntfy topic from pasted ntfy.sh URLs', () => {
+  assert.equal(
+    normalizeSettings({ ntfyTopic: 'https://ntfy.sh/ff14-secret-topic/' }).ntfyTopic,
+    'ff14-secret-topic'
+  );
+  assert.equal(
+    normalizeSettings({ ntfyTopic: '  ntfy.sh/ff14-secret-topic  ' }).ntfyTopic,
+    'ff14-secret-topic'
+  );
+});
+
+test('sendNtfyPush publishes JSON to ntfy.sh so UTF-8 titles (em dashes) succeed', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = null;
+  let capturedInit = null;
+
+  globalThis.fetch = async (url, init) => {
+    // Validate headers with real Web Fetch Headers to catch ByteString errors.
+    new Headers(init.headers);
+    capturedUrl = url;
+    capturedInit = init;
+    return { ok: true, status: 200 };
+  };
+
+  try {
+    const res = await sendNtfyPush({
+      topic: 'ff14-secret-topic',
+      title: 'FFXIV Ticket Watcher — Test Alert',
+      message: 'Notifications and audio are working!',
+      clickUrl: 'https://seatme.scfta.org/single/33058',
+      priority: 'urgent',
+    });
+
+    assert.deepEqual(res, { ok: true });
+    assert.equal(capturedUrl, 'https://ntfy.sh/');
+    assert.equal(capturedInit.method, 'POST');
+    const body = JSON.parse(capturedInit.body);
+    assert.equal(body.topic, 'ff14-secret-topic');
+    assert.equal(body.title, 'FFXIV Ticket Watcher — Test Alert');
+    assert.equal(body.priority, 5);
+    assert.deepEqual(body.tags, ['rotating_light', 'musical_note']);
+    assert.equal(body.click, 'https://seatme.scfta.org/single/33058');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -51,6 +51,19 @@ function sanitizeDiscordWebhook(rawUrl) {
 }
 
 /**
+ * Extracts a clean ntfy.sh topic name even if the user pastes a full `https://ntfy.sh/<topic>` URL.
+ */
+function sanitizeNtfyTopic(rawTopic) {
+  const trimmed = String(rawTopic || '').trim();
+  if (!trimmed) return '';
+  return trimmed
+    .replace(/^https?:\/\/ntfy\.sh\/+/i, '')
+    .replace(/^ntfy\.sh\/+/i, '')
+    .replace(/^\/+|\/+$/g, '')
+    .trim();
+}
+
+/**
  * Merges a partial settings object with defaults, clamping all numeric ranges
  * and sanitizing URLs so downstream code can trust every field.
  */
@@ -67,7 +80,7 @@ export function normalizeSettings(partial = {}) {
     soundVolume: clampNumber(merged.soundVolume, 0.1, 1.0, DEFAULT_SETTINGS.soundVolume),
     alertOnChangedUnknown: Boolean(merged.alertOnChangedUnknown),
     alertOnQueue: Boolean(merged.alertOnQueue),
-    ntfyTopic: String(merged.ntfyTopic || '').trim(),
+    ntfyTopic: sanitizeNtfyTopic(merged.ntfyTopic),
     discordWebhookUrl: sanitizeDiscordWebhook(merged.discordWebhookUrl),
   };
 }
