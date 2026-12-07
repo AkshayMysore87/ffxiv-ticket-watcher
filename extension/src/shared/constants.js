@@ -78,6 +78,8 @@ export const DEFAULT_STATE = Object.freeze({
   nextCheckAt: null,
   alarmActive: false,
   alarmMode: null,            // 'available' | 'changed' | null
+  lastAvailabilitySummary: null, // Formatted section/price/seat hint from latest AVAILABLE alert
+  lastAvailabilityDetails: null, // Structured per-section breakdown rendered in the popup dashboard
   pendingCheckId: null,       // Matches an in-flight check to its detector response
   pendingCheckStartedAt: null,
   history: [],                // Most-recent-first log of check outcomes

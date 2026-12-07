@@ -126,7 +126,9 @@ export class FakeElement {
     this.parentElement = null;
     this.disabled = Boolean(opts.disabled);
     this.innerText = opts.innerText ?? opts.text ?? '';
+    this.textContent = opts.textContent ?? this.innerText;
     this.value = opts.value ?? '';
+    this.label = opts.label ?? '';
     this.style = {
       display: 'block',
       visibility: 'visible',
@@ -196,6 +198,7 @@ export function createDetectorEnv({
   elements = [],
   now = 1_700_000_000_000,
   onSendMessage,
+  fetchImpl = null,
 } = {}) {
   let currentTime = now;
   let nextTimerId = 1;
@@ -298,6 +301,31 @@ export function createDetectorEnv({
     },
   };
 
+  const pendingFetches = new Set();
+  const trackPromise = (p) => {
+    pendingFetches.add(p);
+    p.then(
+      () => pendingFetches.delete(p),
+      () => pendingFetches.delete(p)
+    );
+    return p;
+  };
+  const wrappedFetch =
+    typeof fetchImpl === 'function'
+      ? (urlArg, initArg) =>
+          trackPromise(
+            Promise.resolve()
+              .then(() => fetchImpl(urlArg, initArg))
+              .then((res) => {
+                if (res && typeof res.json === 'function') {
+                  const origJson = res.json.bind(res);
+                  return { ...res, json: () => trackPromise(Promise.resolve().then(origJson)) };
+                }
+                return res;
+              })
+          )
+      : undefined;
+
   const context = vm.createContext({
     window,
     document,
@@ -306,6 +334,11 @@ export function createDetectorEnv({
     Date: FakeDate,
     setInterval: fakeSetInterval,
     clearInterval: fakeClearInterval,
+    setTimeout,
+    clearTimeout,
+    URL,
+    AbortController,
+    ...(wrappedFetch ? { fetch: wrappedFetch } : {}),
     Math,
     Set,
     Array,
@@ -318,15 +351,18 @@ export function createDetectorEnv({
     console,
   });
 
-  async function flushMicrotasks(turns = 5) {
-    for (let i = 0; i < turns; i += 1) {
-      await Promise.resolve();
-    }
-    while (pendingMessages.size > 0) {
-      await Promise.allSettled(Array.from(pendingMessages));
-      for (let i = 0; i < turns; i += 1) {
-        await Promise.resolve();
+  const drainMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
+
+  async function flushMicrotasks() {
+    await drainMicrotasks();
+    while (pendingFetches.size > 0 || pendingMessages.size > 0) {
+      if (pendingFetches.size > 0) {
+        await Promise.allSettled(Array.from(pendingFetches));
       }
+      if (pendingMessages.size > 0) {
+        await Promise.allSettled(Array.from(pendingMessages));
+      }
+      await drainMicrotasks();
     }
   }
 

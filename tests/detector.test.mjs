@@ -472,3 +472,449 @@ test('end-to-end integration: sold-out DOM drives detector.js -> watcher.js SOLD
     chromeMock.restore();
   }
 });
+
+test('detector.js extracts section/price DOM hints and available seat nodes, and feeds them to all alert channels', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  const fetchCalls = [];
+  chromeMock.install();
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+
+  try {
+    await saveSettings({
+      ntfyTopic: 'ffxiv-seat-details-topic',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/999/secret',
+      autoFocusOnAlert: false,
+    });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    const priceSelect = new FakeElement('select', {
+      attributes: { name: 'priceLevel' },
+      children: [
+        new FakeElement('option', { innerText: 'Select a price level' }),
+        new FakeElement('option', { innerText: 'Orchestra Center — $179.00' }),
+        new FakeElement('option', { innerText: 'Balcony — $69.00' }),
+        new FakeElement('option', { innerText: 'Terrace — $119.00', disabled: true }),
+      ],
+    });
+
+    const svgMap = new FakeElement('svg', {
+      children: [
+        new FakeElement('path', {
+          className: 'section available',
+          attributes: { 'aria-label': 'Loge Left - $139.00' },
+          rect: { width: 100, height: 60 },
+        }),
+        new FakeElement('circle', {
+          className: 'seat available',
+          rect: { width: 12, height: 12 },
+        }),
+        new FakeElement('circle', {
+          className: 'seat available',
+          rect: { width: 12, height: 12 },
+        }),
+        new FakeElement('circle', {
+          className: 'seat available',
+          style: { display: 'none' }, // hidden -> should not be counted
+          rect: { width: 12, height: 12 },
+        }),
+      ],
+    });
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nSelect your seats below.`,
+      elements: [priceSelect, svgMap],
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(3_000);
+
+    // Snapshot captured DOM hints (skipping disabled/placeholder options) and 2 visible seat nodes.
+    const snapshot = detector.getResults()[0];
+    assert.equal(snapshot.availabilityDetails.availableSeatElements, 2);
+    assert.ok(snapshot.availabilityDetails.domHints.includes('Loge Left - $139.00'));
+    assert.ok(snapshot.availabilityDetails.domHints.includes('Orchestra Center — $179.00'));
+    assert.ok(snapshot.availabilityDetails.domHints.includes('Balcony — $69.00'));
+    assert.ok(!snapshot.availabilityDetails.domHints.some((h) => /Terrace|Select a price/.test(h)));
+
+    // Desktop notification includes sections, price range, and seat count.
+    const desktopMsg = chromeMock.notifications[0].options.message;
+    assert.match(desktopMsg, /Sections: Loge Left, Orchestra Center, Balcony/);
+    assert.match(desktopMsg, /Prices: \$69–\$179/);
+    assert.match(desktopMsg, /2 seats available/);
+
+    // ntfy.sh payload includes the extracted details + target URL.
+    const ntfyCall = fetchCalls.find((c) => c.url === 'https://ntfy.sh/');
+    assert.ok(ntfyCall);
+    assert.match(ntfyCall.body.message, /Sections: Loge Left, Orchestra Center, Balcony/);
+    assert.match(ntfyCall.body.message, /Prices: \$69–\$179/);
+    assert.match(ntfyCall.body.message, /2 seats available/);
+
+    // Discord embed includes structured inline fields.
+    const discordCall = fetchCalls.find((c) => c.url.includes('discord.com/api/webhooks/'));
+    assert.ok(discordCall);
+    assert.deepEqual(discordCall.body.embeds[0].fields, [
+      { name: 'Sections', value: 'Loge Left, Orchestra Center, Balcony', inline: true },
+      { name: 'Price Range', value: '$69–$179', inline: true },
+      { name: 'Availability', value: '2 seats available', inline: true },
+    ]);
+
+    // Persisted state stores the compact summary for renotify reminders.
+    const state = await getState();
+    assert.equal(
+      state.lastAvailabilitySummary,
+      'Sections: Loge Left, Orchestra Center, Balcony · Prices: $69–$179 · 2 seats available'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});
+
+test('live SCFTA 31719 D2M areamap regression: counts 9 of 15 open sections, ignores unavailable paths & static section filter', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  const fetchCalls = [];
+  chromeMock.install();
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+
+  try {
+    await saveSettings({
+      ntfyTopic: 'ffxiv-live-regression',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/31719/token',
+      autoFocusOnAlert: false,
+    });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    // Exact SVG structure observed live on https://seatme.scfta.org/single/31719:
+    // 9 available paths + 6 unavailable paths (previously mis-matched by [class*="available"]).
+    const svgPaths = [];
+    for (let i = 1; i <= 9; i += 1) {
+      svgPaths.push(
+        new FakeElement('path', {
+          id: `areamap__G_${i}`,
+          className: `G_${i} section available none`,
+          rect: { width: 120, height: 80 },
+        })
+      );
+    }
+    for (let i = 10; i <= 15; i += 1) {
+      svgPaths.push(
+        new FakeElement('path', {
+          id: `areamap__G_${i}`,
+          className: `G_${i} section unavailable none`,
+          rect: { width: 120, height: 80 },
+        })
+      );
+    }
+
+    const d2mDom = [
+      new FakeElement('div', {
+        className: 'd2m-main',
+        attributes: { 'aria-label': 'Map viewer' },
+        rect: { width: 1200, height: 680 },
+      }),
+      new FakeElement('canvas', { rect: { width: 1200, height: 680 } }),
+      new FakeElement('svg', {
+        children: [new FakeElement('g', { children: svgPaths })],
+      }),
+    ];
+
+    const liveLikeBodyText = [
+      EVENT_HEADER,
+      'Sat, Jul 10, 2027 7:30PM Segerstrom Hall View Seat Map (PDF)',
+      'Choose Best Available',
+      'Filters',
+      'By price range:',
+      '$48.38',
+      '$270.38',
+      'Reset',
+      'Sections',
+      'All Sections',
+      'Orchestra',
+      'Orchestra Terrace',
+      'Terrace',
+      'Box Circle',
+      'Dress Circle',
+      'Promenade Circle',
+      'Grand Tier',
+      'Seats Selected',
+      '0',
+      'You do not currently have any seats in your cart for this performance.',
+      'ORDER NOW',
+      "Map 'areamap'",
+      '',
+      'GRAND TIER',
+      'Virtual View',
+      'No seats available',
+      'Close',
+    ].join('\n');
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: liveLikeBodyText,
+      elements: d2mDom,
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(3_000);
+
+    const snapshot = detector.getResults()[0];
+    assert.equal(snapshot.availabilityDetails.availableSectionElements, 9);
+    assert.equal(snapshot.availabilityDetails.totalSectionElements, 15);
+    assert.equal(snapshot.availabilityDetails.availableSeatElements, 0);
+
+    const state = await getState();
+    assert.equal(state.status, STATES.AVAILABLE);
+    assert.equal(state.lastAvailabilitySummary, 'Prices: $48.38–$270.38 · 9 of 15 sections open');
+
+    // Desktop notification has price range & open section count, and does NOT falsely list sold-out Grand Tier.
+    const desktopMsg = chromeMock.notifications[0].options.message;
+    assert.match(desktopMsg, /Prices: \$48\.38–\$270\.38 · 9 of 15 sections open/);
+    assert.doesNotMatch(desktopMsg, /Grand Tier/i);
+
+    // ntfy.sh & Discord embed match cleanly.
+    const ntfyCall = fetchCalls.find((c) => c.url === 'https://ntfy.sh/');
+    assert.match(ntfyCall.body.message, /Prices: \$48\.38–\$270\.38 · 9 of 15 sections open/);
+
+    const discordCall = fetchCalls.find((c) => c.url.includes('discord.com/api/webhooks/'));
+    assert.deepEqual(discordCall.body.embeds[0].fields, [
+      { name: 'Price Range', value: '$48.38–$270.38', inline: true },
+      { name: 'Availability', value: '9 of 15 sections open', inline: true },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});
+
+test('Option 1 end-to-end: detector.js fetches SCFTA same-origin inventory ONLY on AVAILABLE and formats per-section alerts across all 3 channels', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  const alertFetches = [];
+  const scftaApiRequests = [];
+  chromeMock.install();
+  globalThis.fetch = async (url, init) => {
+    alertFetches.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+
+  try {
+    await saveSettings({
+      targetUrl: TARGET_URL,
+      ntfyTopic: 'ffxiv-option1-test',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/33058/option1',
+      autoFocusOnAlert: false,
+    });
+
+    // 1. Verify SOLD_OUT makes ZERO SCFTA API requests.
+    const soldOutEnv = createDetectorEnv({
+      url: TARGET_URL,
+      bodyText: `${EVENT_HEADER}\nThis event currently has no tickets available.`,
+      onSendMessage: handshakeReply({ checkId: 'chk-so' }),
+      fetchImpl: async (url) => {
+        scftaApiRequests.push(url);
+        return { ok: true, json: async () => [] };
+      },
+    });
+    await soldOutEnv.load();
+    assert.equal(scftaApiRequests.length, 0);
+
+    // 2. On AVAILABLE, detector.js reads SCFTA same-origin inventory and formats rich per-section alerts.
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nBy price range:\n$44\n$139\nMap 'areamap'`,
+      elements: [
+        new FakeElement('div', { className: 'd2m-main', rect: { width: 1200, height: 680 } }),
+        new FakeElement('canvas', { rect: { width: 1200, height: 680 } }),
+      ],
+      fetchImpl: async (url) => {
+        scftaApiRequests.push(url);
+        if (url.includes('/api/sectionAvailability/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                sectionGroupId: '1',
+                sectionGroupName: 'Orchestra',
+                totalAvailableSeats: 420,
+                sectionSeatSummaries: [
+                  { sectionId: 21, zoneId: 7020, availableCount: 418 },
+                  { sectionId: 26, zoneId: 7027, availableCount: 2 },
+                ],
+                zoneIds: [7020, 7027],
+              },
+              {
+                sectionGroupId: '4',
+                sectionGroupName: 'Balcony',
+                totalAvailableSeats: 16,
+                sectionSeatSummaries: [{ sectionId: 40, zoneId: 7026, availableCount: 16 }],
+                zoneIds: [7026],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/pricing/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                zoneId: 7020,
+                availableCount: 418,
+                zoneDescription: 'Orchestra',
+                isAccessible: false,
+                prices: [{ isPromo: false, price: 117.8, feeAmount: 21.2, priceDescription: 'Standard' }],
+              },
+              {
+                zoneId: 7027,
+                availableCount: 2,
+                zoneDescription: 'Accessibility Orchestra',
+                isAccessible: true,
+                prices: [{ isPromo: false, price: 88.14, feeAmount: 15.87, priceDescription: 'Standard' }],
+              },
+              {
+                zoneId: 7026,
+                availableCount: 16,
+                zoneDescription: 'Balcony',
+                isAccessible: false,
+                prices: [{ isPromo: false, price: 37.29, feeAmount: 6.71, priceDescription: 'Standard' }],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/settings/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => ({
+              performance: {
+                id: 33058,
+                bestSeatMap: { isGA: false },
+                facility: { description: 'Segerstrom Hall' },
+              },
+              facilitySettings: { accessibleZones: [7027] },
+              additionalPerformances: [{ performanceId: 33059, hasAvailability: true }],
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(3_000);
+
+    assert.equal(scftaApiRequests.length, 3);
+
+    // Desktop notification shows multi-line per-section bullet breakdown.
+    const desktopMsg = chromeMock.notifications[0].options.message;
+    assert.match(desktopMsg, /436 seats available across 2 sections \(\$44–\$139\)/);
+    assert.match(desktopMsg, /• Orchestra: 420 \(\$104\.01–\$139; 418 standard, 2 accessible\)/);
+    assert.match(desktopMsg, /• Balcony: 16 \(\$44; standard\)/);
+    assert.match(desktopMsg, /Also open on 1 other date\./);
+
+    // ntfy.sh push includes the same per-section bullet breakdown + click URL.
+    const ntfyCall = alertFetches.find((c) => c.url === 'https://ntfy.sh/');
+    assert.match(ntfyCall.body.message, /• Orchestra: 420 \(\$104\.01–\$139; 418 standard, 2 accessible\)/);
+    assert.match(ntfyCall.body.message, /https:\/\/seatme\.scfta\.org\/single\/33058/);
+
+    // Discord webhook embed includes clean overview description, single-column Open Sections field, and footer.
+    const discordCall = alertFetches.find((c) => c.url.includes('discord.com/api/webhooks/'));
+    const embed = discordCall.body.embeds[0];
+    assert.match(embed.description, /\*\*436 seats available\*\* \(2 of 2 sections open\) · \*\*\$44–\$139\*\*/);
+    assert.match(embed.description, /📍 Segerstrom Hall · 📅 1 other date open/);
+    assert.match(embed.description, /👉 \*\*\[Open SCFTA Seat Page\]\(https:\/\/seatme\.scfta\.org\/single\/33058\)\*\*/);
+    assert.deepEqual(embed.fields, [
+      {
+        name: 'Open Sections',
+        value: [
+          '• **Orchestra** — **420 seats** · `$104.01–$139` *(418 standard, 2 accessible)*',
+          '• **Balcony** — **16 seats** · `$44` *(standard)*',
+        ].join('\n'),
+        inline: false,
+      },
+    ]);
+    assert.match(embed.footer.text, /Reloads paused automatically/);
+
+    // Persisted state & history carry compact summary + structured details for the popup breakdown UI.
+    const state = await getState();
+    assert.equal(state.statusMessage, 'Tickets detected! Reloads paused so you keep the seat page.');
+    assert.equal(state.lastAvailabilityDetails.sectionBreakdown.length, 2);
+    assert.equal(state.history[0].summary, '436 seats available · $44–$139 · 2 of 2 sections open · +1 other date.');
+    assert.equal(state.history[0].availabilityDetails.sectionBreakdown.length, 2);
+    assert.equal(state.history[0].availabilityDetails.venue, 'Segerstrom Hall');
+    assert.equal(state.history[0].availabilityDetails.additionalAvailableDatesCount, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});
+
+test('Option 1 fails open to DOM hints if SCFTA same-origin inventory fetch errors', async () => {
+  const env = createDetectorEnv({
+    url: TARGET_URL,
+    bodyText: `${EVENT_HEADER}\nBy price range:\n$49\n$199`,
+    elements: [
+      new FakeElement('div', { className: 'd2m-main', rect: { width: 1200, height: 680 } }),
+      new FakeElement('canvas', { rect: { width: 1200, height: 680 } }),
+    ],
+    onSendMessage: handshakeReply(),
+    fetchImpl: async () => {
+      throw new Error('Network error');
+    },
+  });
+
+  await env.load();
+  await env.advanceTime(3_000);
+
+  const snapshot = env.getResults()[0];
+  assert.equal(snapshot.availabilityDetails.apiData, undefined);
+  const classified = classifyPageSnapshot(snapshot);
+  assert.equal(classified.state, STATES.AVAILABLE);
+  assert.equal(classified.availabilityDetails.source, 'dom');
+  assert.equal(classified.availabilityDetails.priceRange, '$49–$199');
+});
