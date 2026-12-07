@@ -100,7 +100,7 @@
   const PLACEHOLDER_OPTION_RE = /^(select|choose|pick|any|all)\b/i;
   const MAX_DOM_HINTS = 30;
   const MAX_DOM_HINT_LEN = 120;
-  const API_FETCH_TIMEOUT_MS = 3500;
+  const API_FETCH_TIMEOUT_MS = 5000;
 
   // Hold positive availability signals for 2.5s before finishing so a slow SPA
   // hydration that briefly renders seat chrome before the "no tickets" banner doesn't false-alarm.

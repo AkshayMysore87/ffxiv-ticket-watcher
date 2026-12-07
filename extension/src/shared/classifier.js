@@ -579,30 +579,25 @@ export function extractAvailabilityDetails({
 }
 
 /**
- * Formats extracted availability details into a compact single-line hint string
+ * Formats extracted availability details into a crisp single-line summary
  * suitable for popup status, check history, and fallback notifications.
  */
 export function formatAvailabilityDetails(details) {
   if (!details) return '';
 
   if (Array.isArray(details.sectionBreakdown) && details.sectionBreakdown.length > 0) {
-    const headParts = [];
-    if (details.seatCountText) headParts.push(details.seatCountText);
-    if (details.priceRange) headParts.push(details.priceRange);
-    if (details.isGA) headParts.push('General Admission');
-
-    const topSections = details.sectionBreakdown.slice(0, 4).map(formatSectionItem);
-    const extra = details.sectionBreakdown.length - topSections.length;
-    if (extra > 0) topSections.push(`+${extra} more`);
-
-    const head = headParts.join(' · ');
-    const base = head ? `${head} — ${topSections.join('; ')}` : topSections.join('; ');
+    const parts = [];
+    if (details.seatCountText) parts.push(details.seatCountText);
+    if (details.priceRange) parts.push(details.priceRange);
+    if (details.sectionCountText) parts.push(details.sectionCountText);
     if (details.additionalAvailableDatesCount > 0) {
-      return `${base} (+${details.additionalAvailableDatesCount} other ${
-        details.additionalAvailableDatesCount === 1 ? 'date' : 'dates'
-      })`;
+      parts.push(
+        `+${details.additionalAvailableDatesCount} other ${
+          details.additionalAvailableDatesCount === 1 ? 'date' : 'dates'
+        }`
+      );
     }
-    return base;
+    return parts.join(' · ');
   }
 
   const parts = [];
@@ -739,12 +734,17 @@ export function classifyPageSnapshot(snapshot = {}) {
         totalSectionElements: rawAvailability?.totalSectionElements,
         apiData: rawAvailability?.apiData || null,
       });
+      const hasRichBreakdown =
+        Array.isArray(availabilityDetails?.sectionBreakdown) &&
+        availabilityDetails.sectionBreakdown.length > 0;
       const baseSummary = `Tickets may be available (${cleanSignals.slice(0, 3).join(', ')})`;
       return {
         state: STATES.AVAILABLE,
-        summary: availabilityDetails?.summary
-          ? `${baseSummary} — ${availabilityDetails.summary}.`
-          : `${baseSummary}.`,
+        summary: hasRichBreakdown
+          ? `${availabilityDetails.summary}.`
+          : availabilityDetails?.summary
+            ? `${baseSummary} — ${availabilityDetails.summary}.`
+            : `${baseSummary}.`,
         positiveSignals: cleanSignals,
         availabilityDetails,
       };

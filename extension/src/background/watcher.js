@@ -141,6 +141,7 @@ export async function pauseWatching() {
     alarmActive: false,
     alarmMode: null,
     lastAvailabilitySummary: null,
+    lastAvailabilityDetails: null,
   });
   await updateBadge(state.status, false);
   return state;
@@ -157,6 +158,7 @@ export async function startWatching() {
     alarmActive: false,
     alarmMode: null,
     lastAvailabilitySummary: null,
+    lastAvailabilityDetails: null,
     consecutiveErrors: 0,
   });
   return runCheck();
@@ -249,12 +251,28 @@ async function applyClassification(classification, url, settings, state) {
   const now = Date.now();
   const checkCount = (state.checkCount || 0) + 1;
 
-  await appendHistory({
+  const historyEntry = {
     at: now,
     state: classification.state,
     summary: classification.summary,
     url,
-  });
+  };
+  if (
+    classification.state === STATES.AVAILABLE &&
+    classification.availabilityDetails?.sectionBreakdown?.length > 0
+  ) {
+    const d = classification.availabilityDetails;
+    historyEntry.availabilityDetails = {
+      seatCountText: d.seatCountText,
+      priceRange: d.priceRange,
+      sectionCountText: d.sectionCountText,
+      isGA: Boolean(d.isGA),
+      venue: d.venue || null,
+      additionalAvailableDatesCount: d.additionalAvailableDatesCount || 0,
+      sectionBreakdown: d.sectionBreakdown,
+    };
+  }
+  await appendHistory(historyEntry);
 
   if (classification.state === STATES.IN_QUEUE) {
     return enterQueueState(state.watchedTabId, url, settings, state);
@@ -272,6 +290,7 @@ async function applyClassification(classification, url, settings, state) {
       nextCheckAt,
       pendingCheckId: null,
       pendingCheckStartedAt: null,
+      lastAvailabilityDetails: null,
     });
     await updateBadge(STATES.SOLD_OUT, false);
     return updated;
@@ -346,9 +365,16 @@ async function triggerTicketAlarm(
     ? 'FFXIV Eorzean Symphony — TICKETS AVAILABLE!'
     : 'FFXIV Watcher — Page Changed (Verify Tab)';
 
+  const hasRichBreakdown =
+    Array.isArray(availabilityDetails?.sectionBreakdown) &&
+    availabilityDetails.sectionBreakdown.length > 0;
+  const statusMessage = hasRichBreakdown
+    ? 'Tickets detected! Reloads paused so you keep the seat page.'
+    : `${summary} Reloads stopped so you keep the page.`;
+
   const updated = await updateState({
     status,
-    statusMessage: `${summary} Reloads stopped so you keep the page.`,
+    statusMessage,
     checkCount,
     consecutiveErrors: 0,
     lastCheckedAt: now,
@@ -358,6 +384,7 @@ async function triggerTicketAlarm(
     alarmActive: true,
     alarmMode: mode,
     lastAvailabilitySummary: availabilityDetails?.summary || null,
+    lastAvailabilityDetails: isAvailable && availabilityDetails ? availabilityDetails : null,
   });
   await updateBadge(status, true);
 

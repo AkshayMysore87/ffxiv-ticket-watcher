@@ -54,6 +54,8 @@ function renderStatus(state, settings) {
   $('alarm-banner').classList.toggle('hidden', !state.alarmActive);
   $('status-message').textContent = state.statusMessage || '';
 
+  renderAvailabilityPanel(state);
+
   $('metric-checks').textContent = String(state.checkCount || 0);
   $('metric-last').textContent = formatTime(state.lastCheckedAt);
   $('metric-next').textContent = formatCountdown(state.nextCheckAt);
@@ -68,6 +70,100 @@ function renderStatus(state, settings) {
   }
 
   renderHistory(state.history || []);
+}
+
+/** Builds a clean two-column list of open sections (shared by the status card and Recent Checks). */
+function populateSectionRows(listEl, breakdown, { compact = false } = {}) {
+  listEl.textContent = '';
+  for (const sec of breakdown) {
+    const li = document.createElement('li');
+    li.className = compact ? 'avail-row avail-row-compact' : 'avail-row';
+
+    const left = document.createElement('div');
+    left.className = 'avail-left';
+
+    const name = document.createElement('span');
+    name.className = 'avail-name';
+    name.textContent = sec.name;
+    left.appendChild(name);
+
+    if (sec.seatTypesLabel) {
+      const types = document.createElement('span');
+      const isSpecialOnly =
+        /accessible only|obstructed|listening-only|VIP/i.test(sec.seatTypesLabel);
+      types.className = isSpecialOnly ? 'avail-types avail-types-note' : 'avail-types';
+      types.textContent = sec.seatTypesLabel.replace(/,\s*/g, ' · ');
+      left.appendChild(types);
+    }
+
+    const right = document.createElement('div');
+    right.className = 'avail-right';
+
+    const count = document.createElement('span');
+    count.className = 'avail-count';
+    const seatNum = Number(sec.availableSeats || 0).toLocaleString('en-US');
+    count.textContent = `${seatNum} ${sec.availableSeats === 1 ? 'seat' : 'seats'}`;
+    right.appendChild(count);
+
+    if (sec.priceRange) {
+      const price = document.createElement('span');
+      price.className = 'avail-price';
+      price.textContent = sec.priceRange;
+      right.appendChild(price);
+    }
+
+    li.append(left, right);
+    listEl.appendChild(li);
+  }
+}
+
+/** Builds summary chips (seat total, price range, venue/GA, other dates) into `chipsEl`. */
+function populateAvailabilityChips(chipsEl, details, { compact = false } = {}) {
+  chipsEl.textContent = '';
+  const addChip = (text, extraClass = '') => {
+    if (!text) return;
+    const chip = document.createElement('span');
+    const base = compact ? 'avail-chip avail-chip-compact' : 'avail-chip';
+    chip.className = extraClass ? `${base} ${extraClass}` : base;
+    chip.textContent = text;
+    chipsEl.appendChild(chip);
+  };
+
+  if (details.seatCountText) {
+    addChip(details.seatCountText.replace(/\s+available$/i, ''), 'avail-chip-seats');
+  }
+  if (details.priceRange) {
+    addChip(details.priceRange, 'avail-chip-price');
+  }
+  if (details.isGA) {
+    addChip('General Admission');
+  } else if (details.venue) {
+    addChip(details.venue);
+  }
+  if (details.additionalAvailableDatesCount > 0) {
+    const n = details.additionalAvailableDatesCount;
+    addChip(`+${n} other ${n === 1 ? 'date' : 'dates'}`);
+  }
+}
+
+/** Renders the structured per-section seat availability card when AVAILABLE details are present. */
+function renderAvailabilityPanel(state) {
+  const panel = $('availability-panel');
+  const chipsEl = $('availability-chips');
+  const listEl = $('availability-list');
+  const details = state.status === STATES.AVAILABLE ? state.lastAvailabilityDetails : null;
+  const breakdown = Array.isArray(details?.sectionBreakdown) ? details.sectionBreakdown : [];
+
+  if (!details || breakdown.length === 0) {
+    panel.classList.add('hidden');
+    chipsEl.textContent = '';
+    listEl.textContent = '';
+    return;
+  }
+
+  panel.classList.remove('hidden');
+  populateAvailabilityChips(chipsEl, details);
+  populateSectionRows(listEl, breakdown);
 }
 
 /** Renders the 25 most recent check entries using safe DOM nodes (no innerHTML). */
@@ -99,10 +195,26 @@ function renderHistory(history) {
 
     meta.append(tag, time);
 
-    const summary = document.createElement('div');
-    summary.textContent = item.summary || '';
+    const breakdown = Array.isArray(item.availabilityDetails?.sectionBreakdown)
+      ? item.availabilityDetails.sectionBreakdown
+      : [];
 
-    li.append(meta, summary);
+    if (breakdown.length > 0) {
+      const chips = document.createElement('div');
+      chips.className = 'avail-chips history-chips';
+      populateAvailabilityChips(chips, item.availabilityDetails, { compact: true });
+
+      const secList = document.createElement('ul');
+      secList.className = 'avail-list history-avail-list';
+      populateSectionRows(secList, breakdown, { compact: true });
+
+      li.append(meta, chips, secList);
+    } else {
+      const summary = document.createElement('div');
+      summary.textContent = item.summary || '';
+      li.append(meta, summary);
+    }
+
     list.appendChild(li);
   }
 }

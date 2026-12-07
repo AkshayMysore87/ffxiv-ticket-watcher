@@ -732,6 +732,7 @@ test('Option 1 end-to-end: detector.js fetches SCFTA same-origin inventory ONLY 
 
   try {
     await saveSettings({
+      targetUrl: TARGET_URL,
       ntfyTopic: 'ffxiv-option1-test',
       discordWebhookUrl: 'https://discord.com/api/webhooks/33058/option1',
       autoFocusOnAlert: false,
@@ -861,17 +862,32 @@ test('Option 1 end-to-end: detector.js fetches SCFTA same-origin inventory ONLY 
     assert.match(ntfyCall.body.message, /• Orchestra: 420 \(\$104\.01–\$139; 418 standard, 2 accessible\)/);
     assert.match(ntfyCall.body.message, /https:\/\/seatme\.scfta\.org\/single\/33058/);
 
-    // Discord webhook embed includes overview + per-section inline fields.
+    // Discord webhook embed includes clean overview description, single-column Open Sections field, and footer.
     const discordCall = alertFetches.find((c) => c.url.includes('discord.com/api/webhooks/'));
     const embed = discordCall.body.embeds[0];
-    assert.match(embed.description, /436 seats available — Segerstrom Hall/);
+    assert.match(embed.description, /\*\*436 seats available\*\* \(2 of 2 sections open\) · \*\*\$44–\$139\*\*/);
+    assert.match(embed.description, /📍 Segerstrom Hall · 📅 1 other date open/);
+    assert.match(embed.description, /👉 \*\*\[Open SCFTA Seat Page\]\(https:\/\/seatme\.scfta\.org\/single\/33058\)\*\*/);
     assert.deepEqual(embed.fields, [
-      { name: 'Availability', value: '436 seats available · 2 of 2 sections open', inline: true },
-      { name: 'Price Range', value: '$44–$139', inline: true },
-      { name: 'Other Dates', value: '1 other date open', inline: true },
-      { name: 'Orchestra', value: '420 seats · $104.01–$139\n418 standard, 2 accessible', inline: true },
-      { name: 'Balcony', value: '16 seats · $44\nstandard', inline: true },
+      {
+        name: 'Open Sections',
+        value: [
+          '• **Orchestra** — **420 seats** · `$104.01–$139` *(418 standard, 2 accessible)*',
+          '• **Balcony** — **16 seats** · `$44` *(standard)*',
+        ].join('\n'),
+        inline: false,
+      },
     ]);
+    assert.match(embed.footer.text, /Reloads paused automatically/);
+
+    // Persisted state & history carry compact summary + structured details for the popup breakdown UI.
+    const state = await getState();
+    assert.equal(state.statusMessage, 'Tickets detected! Reloads paused so you keep the seat page.');
+    assert.equal(state.lastAvailabilityDetails.sectionBreakdown.length, 2);
+    assert.equal(state.history[0].summary, '436 seats available · $44–$139 · 2 of 2 sections open · +1 other date.');
+    assert.equal(state.history[0].availabilityDetails.sectionBreakdown.length, 2);
+    assert.equal(state.history[0].availabilityDetails.venue, 'Segerstrom Hall');
+    assert.equal(state.history[0].availabilityDetails.additionalAvailableDatesCount, 1);
   } finally {
     globalThis.fetch = originalFetch;
     chromeMock.restore();

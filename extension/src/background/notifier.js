@@ -110,64 +110,40 @@ function formatNotificationBody(message, availabilityDetails) {
   return `${message}\n${detailsText}`;
 }
 
+/** Formats a single section row in Discord Markdown for clean, aligned single-column scanning. */
+function formatDiscordSectionLine(sec) {
+  const seatCount = `${sec.availableSeats.toLocaleString('en-US')} ${
+    sec.availableSeats === 1 ? 'seat' : 'seats'
+  }`;
+  const pricePart = sec.priceRange ? ` · \`${sec.priceRange}\`` : '';
+  const typePart = sec.seatTypesLabel ? ` *(${sec.seatTypesLabel})*` : '';
+  return `• **${sec.name}** — **${seatCount}**${pricePart}${typePart}`;
+}
+
 /** Builds structured Discord embed fields for per-section breakdowns or DOM-extracted hints. */
 function buildDiscordAvailabilityFields(availabilityDetails) {
   if (!availabilityDetails) return [];
-  const fields = [];
 
-  if (Array.isArray(availabilityDetails.sectionBreakdown) && availabilityDetails.sectionBreakdown.length > 0) {
-    const overviewParts = [];
-    if (availabilityDetails.seatCountText) overviewParts.push(availabilityDetails.seatCountText);
-    if (availabilityDetails.sectionCountText) overviewParts.push(availabilityDetails.sectionCountText);
-    if (overviewParts.length > 0) {
-      fields.push({
-        name: 'Availability',
-        value: overviewParts.join(' · '),
-        inline: true,
-      });
-    }
-    if (availabilityDetails.priceRange) {
-      fields.push({
-        name: availabilityDetails.prices?.length > 1 ? 'Price Range' : 'Price',
-        value: availabilityDetails.priceRange,
-        inline: true,
-      });
-    }
-    if (availabilityDetails.additionalAvailableDatesCount > 0) {
-      const n = availabilityDetails.additionalAvailableDatesCount;
-      fields.push({
-        name: 'Other Dates',
-        value: `${n} other ${n === 1 ? 'date' : 'dates'} open`,
-        inline: true,
-      });
-    }
-
-    for (const sec of availabilityDetails.sectionBreakdown.slice(0, MAX_DISCORD_SECTION_FIELDS)) {
-      const firstLine = [
-        `${sec.availableSeats.toLocaleString('en-US')} ${sec.availableSeats === 1 ? 'seat' : 'seats'}`,
-        sec.priceRange,
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      const value = sec.seatTypesLabel ? `${firstLine}\n${sec.seatTypesLabel}` : firstLine;
-      fields.push({
-        name: sec.name.slice(0, 256),
-        value,
-        inline: true,
-      });
-    }
-
-    const overflow = availabilityDetails.sectionBreakdown.length - MAX_DISCORD_SECTION_FIELDS;
+  if (
+    Array.isArray(availabilityDetails.sectionBreakdown) &&
+    availabilityDetails.sectionBreakdown.length > 0
+  ) {
+    const visible = availabilityDetails.sectionBreakdown.slice(0, MAX_DISCORD_SECTION_FIELDS);
+    const lines = visible.map(formatDiscordSectionLine);
+    const overflow = availabilityDetails.sectionBreakdown.length - visible.length;
     if (overflow > 0) {
-      fields.push({
-        name: 'More Sections',
-        value: `+${overflow} additional open ${overflow === 1 ? 'section' : 'sections'} on page`,
-        inline: true,
-      });
+      lines.push(`• *+${overflow} more open ${overflow === 1 ? 'section' : 'sections'} on page*`);
     }
-    return fields;
+    return [
+      {
+        name: availabilityDetails.isGA ? 'General Admission' : 'Open Sections',
+        value: lines.join('\n'),
+        inline: false,
+      },
+    ];
   }
 
+  const fields = [];
   if (Array.isArray(availabilityDetails.sections) && availabilityDetails.sections.length > 0) {
     fields.push({
       name: availabilityDetails.sections.length === 1 ? 'Section' : 'Sections',
@@ -192,6 +168,49 @@ function buildDiscordAvailabilityFields(availabilityDetails) {
     });
   }
   return fields;
+}
+
+/** Builds a clean, scannable Discord embed description without repeating overview stats. */
+function buildDiscordDescription(message, targetUrl, availabilityDetails) {
+  const hasRichBreakdown =
+    Array.isArray(availabilityDetails?.sectionBreakdown) &&
+    availabilityDetails.sectionBreakdown.length > 0;
+
+  if (!hasRichBreakdown) {
+    return `${message}\n\n[Open SCFTA Seat Page](${targetUrl})`;
+  }
+
+  const topParts = [];
+  if (availabilityDetails.seatCountText) {
+    if (availabilityDetails.isGA) {
+      topParts.push(`**${availabilityDetails.seatCountText}** · **General Admission**`);
+    } else if (availabilityDetails.sectionCountText) {
+      topParts.push(
+        `**${availabilityDetails.seatCountText}** (${availabilityDetails.sectionCountText})`
+      );
+    } else {
+      topParts.push(`**${availabilityDetails.seatCountText}**`);
+    }
+  }
+  if (availabilityDetails.priceRange) {
+    topParts.push(`**${availabilityDetails.priceRange}**`);
+  }
+
+  const metaParts = [];
+  if (availabilityDetails.venue) {
+    metaParts.push(`📍 ${availabilityDetails.venue}`);
+  }
+  if (availabilityDetails.additionalAvailableDatesCount > 0) {
+    const n = availabilityDetails.additionalAvailableDatesCount;
+    metaParts.push(`📅 ${n} other ${n === 1 ? 'date' : 'dates'} open`);
+  }
+
+  const lines = [topParts.join(' · ') || message];
+  if (metaParts.length > 0) {
+    lines.push(metaParts.join(' · '));
+  }
+  lines.push('', `👉 **[Open SCFTA Seat Page](${targetUrl})**`);
+  return lines.join('\n');
 }
 
 /** Displays a Chrome desktop notification with optional "Open Ticket Tab" / "Silence Alarm" buttons. */
@@ -279,19 +298,17 @@ export async function sendDiscordWebhook({
     const hasRichBreakdown =
       Array.isArray(availabilityDetails?.sectionBreakdown) &&
       availabilityDetails.sectionBreakdown.length > 0;
-    const headline = hasRichBreakdown
-      ? `${availabilityDetails.seatCountText || 'Tickets available'}${
-          availabilityDetails.venue ? ` — ${availabilityDetails.venue}` : ''
-        }`
-      : message;
     const embed = {
       title,
-      description: `${headline}\n\n[Open SCFTA Seat Page](${targetUrl})`,
+      description: buildDiscordDescription(message, targetUrl, availabilityDetails),
       color: color ?? 0x16a34a,
       timestamp: new Date().toISOString(),
     };
     if (fields.length > 0) {
       embed.fields = fields;
+    }
+    if (hasRichBreakdown) {
+      embed.footer = { text: 'Reloads paused automatically · Click the link to pick seats' };
     }
     const res = await fetch(webhookUrl, {
       method: 'POST',
