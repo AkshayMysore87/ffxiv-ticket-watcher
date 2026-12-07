@@ -718,3 +718,187 @@ test('live SCFTA 31719 D2M areamap regression: counts 9 of 15 open sections, ign
     chromeMock.restore();
   }
 });
+
+test('Option 1 end-to-end: detector.js fetches SCFTA same-origin inventory ONLY on AVAILABLE and formats per-section alerts across all 3 channels', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  const alertFetches = [];
+  const scftaApiRequests = [];
+  chromeMock.install();
+  globalThis.fetch = async (url, init) => {
+    alertFetches.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200 };
+  };
+
+  try {
+    await saveSettings({
+      ntfyTopic: 'ffxiv-option1-test',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/33058/option1',
+      autoFocusOnAlert: false,
+    });
+
+    // 1. Verify SOLD_OUT makes ZERO SCFTA API requests.
+    const soldOutEnv = createDetectorEnv({
+      url: TARGET_URL,
+      bodyText: `${EVENT_HEADER}\nThis event currently has no tickets available.`,
+      onSendMessage: handshakeReply({ checkId: 'chk-so' }),
+      fetchImpl: async (url) => {
+        scftaApiRequests.push(url);
+        return { ok: true, json: async () => [] };
+      },
+    });
+    await soldOutEnv.load();
+    assert.equal(scftaApiRequests.length, 0);
+
+    // 2. On AVAILABLE, detector.js reads SCFTA same-origin inventory and formats rich per-section alerts.
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nBy price range:\n$44\n$139\nMap 'areamap'`,
+      elements: [
+        new FakeElement('div', { className: 'd2m-main', rect: { width: 1200, height: 680 } }),
+        new FakeElement('canvas', { rect: { width: 1200, height: 680 } }),
+      ],
+      fetchImpl: async (url) => {
+        scftaApiRequests.push(url);
+        if (url.includes('/api/sectionAvailability/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                sectionGroupId: '1',
+                sectionGroupName: 'Orchestra',
+                totalAvailableSeats: 420,
+                sectionSeatSummaries: [
+                  { sectionId: 21, zoneId: 7020, availableCount: 418 },
+                  { sectionId: 26, zoneId: 7027, availableCount: 2 },
+                ],
+                zoneIds: [7020, 7027],
+              },
+              {
+                sectionGroupId: '4',
+                sectionGroupName: 'Balcony',
+                totalAvailableSeats: 16,
+                sectionSeatSummaries: [{ sectionId: 40, zoneId: 7026, availableCount: 16 }],
+                zoneIds: [7026],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/pricing/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                zoneId: 7020,
+                availableCount: 418,
+                zoneDescription: 'Orchestra',
+                isAccessible: false,
+                prices: [{ isPromo: false, price: 117.8, feeAmount: 21.2, priceDescription: 'Standard' }],
+              },
+              {
+                zoneId: 7027,
+                availableCount: 2,
+                zoneDescription: 'Accessibility Orchestra',
+                isAccessible: true,
+                prices: [{ isPromo: false, price: 88.14, feeAmount: 15.87, priceDescription: 'Standard' }],
+              },
+              {
+                zoneId: 7026,
+                availableCount: 16,
+                zoneDescription: 'Balcony',
+                isAccessible: false,
+                prices: [{ isPromo: false, price: 37.29, feeAmount: 6.71, priceDescription: 'Standard' }],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/settings/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => ({
+              performance: {
+                id: 33058,
+                bestSeatMap: { isGA: false },
+                facility: { description: 'Segerstrom Hall' },
+              },
+              facilitySettings: { accessibleZones: [7027] },
+              additionalPerformances: [{ performanceId: 33059, hasAvailability: true }],
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(3_000);
+
+    assert.equal(scftaApiRequests.length, 3);
+
+    // Desktop notification shows multi-line per-section bullet breakdown.
+    const desktopMsg = chromeMock.notifications[0].options.message;
+    assert.match(desktopMsg, /436 seats available across 2 sections \(\$44–\$139\)/);
+    assert.match(desktopMsg, /• Orchestra: 420 \(\$104\.01–\$139; 418 standard, 2 accessible\)/);
+    assert.match(desktopMsg, /• Balcony: 16 \(\$44; standard\)/);
+    assert.match(desktopMsg, /Also open on 1 other date\./);
+
+    // ntfy.sh push includes the same per-section bullet breakdown + click URL.
+    const ntfyCall = alertFetches.find((c) => c.url === 'https://ntfy.sh/');
+    assert.match(ntfyCall.body.message, /• Orchestra: 420 \(\$104\.01–\$139; 418 standard, 2 accessible\)/);
+    assert.match(ntfyCall.body.message, /https:\/\/seatme\.scfta\.org\/single\/33058/);
+
+    // Discord webhook embed includes overview + per-section inline fields.
+    const discordCall = alertFetches.find((c) => c.url.includes('discord.com/api/webhooks/'));
+    const embed = discordCall.body.embeds[0];
+    assert.match(embed.description, /436 seats available — Segerstrom Hall/);
+    assert.deepEqual(embed.fields, [
+      { name: 'Availability', value: '436 seats available · 2 of 2 sections open', inline: true },
+      { name: 'Price Range', value: '$44–$139', inline: true },
+      { name: 'Other Dates', value: '1 other date open', inline: true },
+      { name: 'Orchestra', value: '420 seats · $104.01–$139\n418 standard, 2 accessible', inline: true },
+      { name: 'Balcony', value: '16 seats · $44\nstandard', inline: true },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});
+
+test('Option 1 fails open to DOM hints if SCFTA same-origin inventory fetch errors', async () => {
+  const env = createDetectorEnv({
+    url: TARGET_URL,
+    bodyText: `${EVENT_HEADER}\nBy price range:\n$49\n$199`,
+    elements: [
+      new FakeElement('div', { className: 'd2m-main', rect: { width: 1200, height: 680 } }),
+      new FakeElement('canvas', { rect: { width: 1200, height: 680 } }),
+    ],
+    onSendMessage: handshakeReply(),
+    fetchImpl: async () => {
+      throw new Error('Network error');
+    },
+  });
+
+  await env.load();
+  await env.advanceTime(3_000);
+
+  const snapshot = env.getResults()[0];
+  assert.equal(snapshot.availabilityDetails.apiData, undefined);
+  const classified = classifyPageSnapshot(snapshot);
+  assert.equal(classified.state, STATES.AVAILABLE);
+  assert.equal(classified.availabilityDetails.source, 'dom');
+  assert.equal(classified.availabilityDetails.priceRange, '$49–$199');
+});

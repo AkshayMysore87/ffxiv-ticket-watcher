@@ -100,6 +100,7 @@
   const PLACEHOLDER_OPTION_RE = /^(select|choose|pick|any|all)\b/i;
   const MAX_DOM_HINTS = 30;
   const MAX_DOM_HINT_LEN = 120;
+  const API_FETCH_TIMEOUT_MS = 3500;
 
   // Hold positive availability signals for 2.5s before finishing so a slow SPA
   // hydration that briefly renders seat chrome before the "no tickets" banner doesn't false-alarm.
@@ -255,17 +256,118 @@
     };
   }
 
+  /** Extracts the numeric SCFTA performance ID from `/single/<id>` or `?id=<id>`. */
+  function extractPerformanceId(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      const pathMatch = parsed.pathname.match(/\/single\/(\d+)/i);
+      if (pathMatch) return pathMatch[1];
+      const queryId = parsed.searchParams.get('id');
+      if (queryId && /^\d+$/.test(queryId)) return queryId;
+    } catch {
+      // Ignore malformed URLs.
+    }
+    return null;
+  }
+
+  /** Fetches JSON from a same-origin SCFTA endpoint with a strict timeout; returns null on failure. */
+  async function fetchSameOriginJson(url, signal) {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal,
+      });
+      if (!res || !res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Reads SCFTA's same-origin performance inventory endpoints ONLY after positive
+   * availability UI has been confirmed. Fails open to `null` so alerts are never blocked.
+   */
+  async function fetchScftaInventory() {
+    if (typeof fetch !== 'function') return null;
+    const perfId = extractPerformanceId(window.location.href);
+    if (!perfId) return null;
+
+    let origin;
+    try {
+      const parsed = new URL(window.location.href);
+      if (parsed.hostname !== 'seatme.scfta.org') return null;
+      origin = parsed.origin;
+    } catch {
+      return null;
+    }
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer =
+      controller && typeof setTimeout === 'function'
+        ? setTimeout(() => controller.abort(), API_FETCH_TIMEOUT_MS)
+        : null;
+
+    try {
+      const signal = controller?.signal;
+      const [sectionAvailability, pricing, rawSettings] = await Promise.all([
+        fetchSameOriginJson(`${origin}/api/sectionAvailability/performance/${perfId}`, signal),
+        fetchSameOriginJson(`${origin}/api/pricing/performance/${perfId}`, signal),
+        fetchSameOriginJson(`${origin}/api/settings/performance/${perfId}`, signal),
+      ]);
+
+      if (!Array.isArray(sectionAvailability) && !Array.isArray(pricing)) {
+        return null;
+      }
+
+      // Trim settings to the compact subset needed by classifier.js to keep runtime messages small.
+      const settings = rawSettings
+        ? {
+            performance: {
+              id: rawSettings.performance?.id ?? rawSettings.performance?.performanceId ?? perfId,
+              bestSeatMap: { isGA: Boolean(rawSettings.performance?.bestSeatMap?.isGA) },
+              facility: { description: rawSettings.performance?.facility?.description || '' },
+            },
+            facilitySettings: {
+              accessibleZones: Array.isArray(rawSettings.facilitySettings?.accessibleZones)
+                ? rawSettings.facilitySettings.accessibleZones
+                : [],
+            },
+            additionalPerformances: Array.isArray(rawSettings.additionalPerformances)
+              ? rawSettings.additionalPerformances.map((p) => ({
+                  performanceId: p?.performanceId,
+                  performanceDate: p?.performanceDate,
+                  hasAvailability: Boolean(p?.hasAvailability),
+                }))
+              : [],
+          }
+        : null;
+
+      return { sectionAvailability, pricing, settings };
+    } catch {
+      return null;
+    } finally {
+      if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+    }
+  }
+
   /** Serializes a bounded snapshot of the current page to send to the background classifier. */
-  function buildSnapshot(checkId, timedOut) {
+  function buildSnapshot(checkId, timedOut, apiData = null) {
     // Truncate bodyText at 20k chars to keep Chrome runtime messages lightweight.
     const bodyText = document.body ? (document.body.innerText || '').slice(0, 20000) : '';
+    const availabilityDetails = collectAvailabilityDetails();
+    if (apiData) {
+      availabilityDetails.apiData = apiData;
+    }
     return {
       checkId,
       url: window.location.href,
       title: document.title || '',
       bodyText,
       positiveSignals: collectPositiveSignals(bodyText),
-      availabilityDetails: collectAvailabilityDetails(),
+      availabilityDetails,
       timedOut,
     };
   }
@@ -284,18 +386,28 @@
     let observer = null;
     let intervalId = null;
 
-    function finish(timedOut) {
+    function finish(timedOut, { shouldFetchInventory = false } = {}) {
       if (finished) return;
       finished = true;
       if (observer) observer.disconnect();
       if (intervalId) clearInterval(intervalId);
 
-      chrome.runtime
-        .sendMessage({
-          type: 'DETECTOR_RESULT',
-          payload: buildSnapshot(checkId, timedOut),
-        })
-        .catch(() => {});
+      const sendSnapshot = (apiData) => {
+        chrome.runtime
+          .sendMessage({
+            type: 'DETECTOR_RESULT',
+            payload: buildSnapshot(checkId, timedOut, apiData),
+          })
+          .catch(() => {});
+      };
+
+      if (shouldFetchInventory) {
+        fetchScftaInventory()
+          .then((apiData) => sendSnapshot(apiData))
+          .catch(() => sendSnapshot(null));
+      } else {
+        sendSnapshot(null);
+      }
     }
 
     function evaluate() {
@@ -324,7 +436,7 @@
         if (signals.length > 0) {
           if (!positiveSince) positiveSince = Date.now();
           if (Date.now() - positiveSince >= POSITIVE_GRACE_MS) {
-            finish(false);
+            finish(false, { shouldFetchInventory: true });
             return;
           }
         } else {

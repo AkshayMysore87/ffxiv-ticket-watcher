@@ -57,6 +57,7 @@ const SEAT_COUNT_PATTERNS = [
 ];
 
 const MAX_SECTIONS_IN_ALERT = 5;
+const MAX_BREAKDOWN_LINES_IN_TEXT = 7;
 
 /** Formats a numeric USD amount cleanly (omits `.00`, keeps non-zero cents). */
 function formatUsd(amount) {
@@ -65,6 +66,351 @@ function formatUsd(amount) {
   return hasCents
     ? `$${rounded.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
     : `$${Math.trunc(rounded).toLocaleString('en-US')}`;
+}
+
+/** Formats a sorted array of numeric prices into a concise label (`$44–$139`, `$40`, or `Free`). */
+function formatPriceList(prices, hasFreeOption = false) {
+  if (!Array.isArray(prices) || prices.length === 0) {
+    return hasFreeOption ? 'Free' : null;
+  }
+  const min = prices[0];
+  const max = prices[prices.length - 1];
+  if (Math.abs(max - min) < 0.005) {
+    return formatUsd(min);
+  }
+  return `${formatUsd(min)}–${formatUsd(max)}`;
+}
+
+/** Classifies an SCFTA pricing zone into a primary seat-type bucket. */
+function classifyZoneSeatType(zone, accessibleZoneIds) {
+  const zoneId = Number(zone?.zoneId);
+  const desc = String(zone?.zoneDescription || '');
+  const priceDescs = Array.isArray(zone?.prices)
+    ? zone.prices.map((p) => String(p?.priceDescription || '')).join(' ')
+    : '';
+  const combined = `${desc} ${priceDescs}`;
+
+  if (
+    zone?.isAccessible === true ||
+    accessibleZoneIds.has(zoneId) ||
+    /\b(accessib\w*|wheelchair|ada)\b/i.test(combined)
+  ) {
+    return 'accessible';
+  }
+  if (/\blistening\s*only\b/i.test(combined)) return 'listeningOnly';
+  if (/\b(obstruct\w*|partial\s*view|limited\s*view|restricted\s*view)\b/i.test(combined)) {
+    return 'obstructed';
+  }
+  if (/\bstanding\b/i.test(combined)) return 'standing';
+  if (/\bvip\b/i.test(combined)) return 'vip';
+  return 'standard';
+}
+
+const SEAT_TYPE_LABELS = Object.freeze({
+  standard: 'standard',
+  accessible: 'accessible',
+  obstructed: 'obstructed',
+  listeningOnly: 'listening-only',
+  standing: 'standing',
+  vip: 'VIP',
+});
+
+/** Formats a per-section seat-type count map into a concise human-readable label. */
+function formatSeatTypesLabel(seatTypes) {
+  if (!seatTypes) return '';
+  const entries = Object.entries(SEAT_TYPE_LABELS)
+    .map(([key, label]) => ({ key, label, count: seatTypes[key] || 0 }))
+    .filter((entry) => entry.count > 0);
+
+  if (entries.length === 0) return '';
+  if (entries.length === 1) {
+    const only = entries[0];
+    return only.key === 'standard' ? 'standard' : `${only.label} only`;
+  }
+  return entries.map((e) => `${e.count} ${e.label}`).join(', ');
+}
+
+/** Extracts positive all-in prices (`price + feeAmount`) from an SCFTA pricing zone. */
+function extractZonePrices(zone) {
+  const rawPrices = Array.isArray(zone?.prices) ? zone.prices : [];
+  if (rawPrices.length === 0) return { prices: [], hasFree: false };
+
+  const nonPromo = rawPrices.filter((p) => !p?.isPromo);
+  const candidates = nonPromo.length > 0 ? nonPromo : rawPrices;
+
+  const prices = [];
+  let hasFree = false;
+  for (const p of candidates) {
+    const base = Number(p?.price);
+    const fee = Number(p?.feeAmount || 0);
+    if (!Number.isFinite(base)) continue;
+    const total = Math.round((base + (Number.isFinite(fee) ? fee : 0)) * 100) / 100;
+    if (total === 0) {
+      hasFree = true;
+    } else if (total > 0 && total <= 10_000) {
+      prices.push(total);
+    }
+  }
+  return { prices, hasFree };
+}
+
+/**
+ * Parses SCFTA's read-only performance inventory JSON endpoints
+ * (`/api/sectionAvailability/performance/<id>`, `/api/pricing/performance/<id>`,
+ * and `/api/settings/performance/<id>`) into a rich per-section availability breakdown.
+ */
+export function parseScftaPerformanceInventory({
+  sectionAvailability = null,
+  pricing = null,
+  settings = null,
+} = {}) {
+  const hasSectionAvail = Array.isArray(sectionAvailability);
+  const hasPricing = Array.isArray(pricing);
+  if (!hasSectionAvail && !hasPricing) return null;
+
+  const accessibleZoneIds = new Set(
+    (settings?.facilitySettings?.accessibleZones || []).map((id) => Number(id))
+  );
+  const zoneById = new Map();
+  if (hasPricing) {
+    for (const zone of pricing) {
+      if (zone && zone.zoneId !== undefined && zone.zoneId !== null) {
+        zoneById.set(Number(zone.zoneId), zone);
+      }
+    }
+  }
+
+  const isGA = Boolean(settings?.performance?.bestSeatMap?.isGA);
+  const venue = String(settings?.performance?.facility?.description || '').trim() || null;
+  const currentPerfId =
+    settings?.performance?.id ?? settings?.performance?.performanceId ?? null;
+  const additionalAvailableDatesCount = Array.isArray(settings?.additionalPerformances)
+    ? settings.additionalPerformances.filter(
+        (p) =>
+          p?.hasAvailability === true &&
+          (currentPerfId === null || String(p.performanceId) !== String(currentPerfId))
+      ).length
+    : 0;
+
+  const mergedBySection = new Map();
+  const distinctTotalSectionNames = new Set();
+
+  function getOrCreateSection(rawName) {
+    const cleanName = String(rawName || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const displayName = cleanName || 'General Admission';
+    const key = displayName.toLowerCase();
+    if (!mergedBySection.has(key)) {
+      mergedBySection.set(key, {
+        name: displayName,
+        availableSeats: 0,
+        priceSet: new Set(),
+        hasFree: false,
+        seatTypes: {
+          standard: 0,
+          accessible: 0,
+          obstructed: 0,
+          listeningOnly: 0,
+          standing: 0,
+          vip: 0,
+        },
+      });
+    }
+    return mergedBySection.get(key);
+  }
+
+  // Primary path: join sectionAvailability groups with pricing zones by zoneId.
+  if (hasSectionAvail) {
+    for (const group of sectionAvailability) {
+      if (!group) continue;
+      const groupName = String(group.sectionGroupName || '').trim();
+      if (groupName) distinctTotalSectionNames.add(groupName.toLowerCase());
+
+      const summaries = Array.isArray(group.sectionSeatSummaries)
+        ? group.sectionSeatSummaries.filter((s) => Number(s?.availableCount) > 0)
+        : [];
+      const summarySeatTotal = summaries.reduce((acc, s) => acc + Number(s.availableCount), 0);
+      const groupTotal = Number(group.totalAvailableSeats) || summarySeatTotal;
+      if (groupTotal <= 0) continue;
+
+      const entry = getOrCreateSection(groupName);
+      entry.availableSeats += groupTotal;
+
+      if (summaries.length > 0) {
+        let attributedSeats = 0;
+        for (const s of summaries) {
+          const count = Number(s.availableCount) || 0;
+          if (count <= 0) continue;
+          const zone = zoneById.get(Number(s.zoneId));
+          if (zone) {
+            const typeKey = classifyZoneSeatType(zone, accessibleZoneIds);
+            entry.seatTypes[typeKey] += count;
+            attributedSeats += count;
+            const { prices, hasFree } = extractZonePrices(zone);
+            for (const p of prices) entry.priceSet.add(p);
+            if (hasFree) entry.hasFree = true;
+          }
+        }
+        // Only attribute unmapped remainder to standard when pricing metadata actually matched this section.
+        if (attributedSeats > 0 && groupTotal > attributedSeats) {
+          entry.seatTypes.standard += groupTotal - attributedSeats;
+        }
+      } else {
+        // Group lacks per-zone summaries: infer prices/types from group.zoneIds.
+        const zoneIds = Array.isArray(group.zoneIds) ? group.zoneIds : [];
+        const matchedZones = zoneIds.map((id) => zoneById.get(Number(id))).filter(Boolean);
+        const openZones = matchedZones.filter((z) => Number(z.availableCount) > 0);
+        const priceZones = openZones.length > 0 ? openZones : matchedZones;
+        for (const z of priceZones) {
+          const { prices, hasFree } = extractZonePrices(z);
+          for (const p of prices) entry.priceSet.add(p);
+          if (hasFree) entry.hasFree = true;
+        }
+        if (priceZones.length > 0) {
+          const primaryType =
+            priceZones.length === 1
+              ? classifyZoneSeatType(priceZones[0], accessibleZoneIds)
+              : 'standard';
+          entry.seatTypes[primaryType] += groupTotal;
+        }
+      }
+    }
+  }
+
+  // Fallback path (e.g. GA events where sectionAvailability is empty but pricing has open zones).
+  if (mergedBySection.size === 0 && hasPricing) {
+    for (const zone of pricing) {
+      const count = Number(zone?.availableCount) || 0;
+      if (count <= 0) continue;
+      const entry = getOrCreateSection(zone.zoneDescription || (isGA ? 'General Admission' : 'Section'));
+      entry.availableSeats += count;
+      const typeKey = classifyZoneSeatType(zone, accessibleZoneIds);
+      entry.seatTypes[typeKey] += count;
+      const { prices, hasFree } = extractZonePrices(zone);
+      for (const p of prices) entry.priceSet.add(p);
+      if (hasFree) entry.hasFree = true;
+    }
+  }
+
+  if (mergedBySection.size === 0) return null;
+
+  const allPricesSet = new Set();
+  let anyFree = false;
+  let totalSeats = 0;
+
+  const sectionBreakdown = Array.from(mergedBySection.values()).map((entry) => {
+    const sortedPrices = Array.from(entry.priceSet).sort((a, b) => a - b);
+    for (const p of sortedPrices) allPricesSet.add(p);
+    if (entry.hasFree) anyFree = true;
+    totalSeats += entry.availableSeats;
+
+    return {
+      name: entry.name,
+      availableSeats: entry.availableSeats,
+      minPrice: sortedPrices.length > 0 ? sortedPrices[0] : null,
+      maxPrice: sortedPrices.length > 0 ? sortedPrices[sortedPrices.length - 1] : null,
+      priceRange: formatPriceList(sortedPrices, entry.hasFree),
+      seatTypes: { ...entry.seatTypes },
+      seatTypesLabel: formatSeatTypesLabel(entry.seatTypes),
+    };
+  });
+
+  const prices = Array.from(allPricesSet).sort((a, b) => a - b);
+  const priceRange = formatPriceList(prices, anyFree);
+  const sections = sectionBreakdown.map((s) => s.name);
+  const availableSectionsCount = sectionBreakdown.length;
+  const totalSectionsCount =
+    distinctTotalSectionNames.size >= availableSectionsCount
+      ? distinctTotalSectionNames.size
+      : availableSectionsCount;
+
+  const seatCountText = `${totalSeats.toLocaleString('en-US')} ${
+    totalSeats === 1 ? 'seat' : 'seats'
+  } available`;
+  const sectionCountText =
+    isGA
+      ? 'General Admission'
+      : totalSectionsCount > 0
+        ? `${availableSectionsCount} of ${totalSectionsCount} ${
+            totalSectionsCount === 1 ? 'section' : 'sections'
+          } open`
+        : `${availableSectionsCount} ${availableSectionsCount === 1 ? 'section' : 'sections'} open`;
+
+  const details = {
+    source: 'scfta-api',
+    sections,
+    sectionBreakdown,
+    prices,
+    priceRange,
+    seatCount: totalSeats,
+    seatCountText,
+    availableSectionsCount,
+    totalSectionsCount,
+    sectionCountText,
+    isGA,
+    venue,
+    additionalAvailableDatesCount,
+  };
+
+  return {
+    ...details,
+    summary: formatAvailabilityDetails(details),
+    multilineSummary: formatAvailabilityMultiline(details),
+  };
+}
+
+/** Formats a single sectionBreakdown item as e.g. `Orchestra: 420 ($104.01–$139; 418 standard, 2 accessible)`. */
+function formatSectionItem(section) {
+  const meta = [];
+  if (section.priceRange) meta.push(section.priceRange);
+  if (section.seatTypesLabel) meta.push(section.seatTypesLabel);
+  const countStr = section.availableSeats.toLocaleString('en-US');
+  return meta.length > 0
+    ? `${section.name}: ${countStr} (${meta.join('; ')})`
+    : `${section.name}: ${countStr}`;
+}
+
+/**
+ * Formats rich per-section availability details as a scannable multi-line block
+ * for desktop notifications and ntfy.sh phone pushes.
+ */
+export function formatAvailabilityMultiline(details) {
+  if (!details) return '';
+  if (!Array.isArray(details.sectionBreakdown) || details.sectionBreakdown.length === 0) {
+    return formatAvailabilityDetails(details);
+  }
+
+  const headerParts = [];
+  if (details.seatCountText) {
+    const scope = details.isGA
+      ? ' · General Admission'
+      : ` across ${details.sectionBreakdown.length} ${
+          details.sectionBreakdown.length === 1 ? 'section' : 'sections'
+        }`;
+    headerParts.push(`${details.seatCountText}${scope}`);
+  }
+  if (details.priceRange) {
+    headerParts.push(`(${details.priceRange})`);
+  }
+
+  const lines = [headerParts.join(' ')];
+  const visible = details.sectionBreakdown.slice(0, MAX_BREAKDOWN_LINES_IN_TEXT);
+  for (const sec of visible) {
+    lines.push(`• ${formatSectionItem(sec)}`);
+  }
+  const hiddenCount = details.sectionBreakdown.length - visible.length;
+  if (hiddenCount > 0) {
+    lines.push(`• +${hiddenCount} more ${hiddenCount === 1 ? 'section' : 'sections'}`);
+  }
+  if (details.additionalAvailableDatesCount > 0) {
+    lines.push(
+      `Also open on ${details.additionalAvailableDatesCount} other ${
+        details.additionalAvailableDatesCount === 1 ? 'date' : 'dates'
+      }.`
+    );
+  }
+  return lines.join('\n');
 }
 
 /** Normalizes section label casing and whitespace for deduplication. */
@@ -92,7 +438,14 @@ export function extractAvailabilityDetails({
   availableSeatElements = 0,
   availableSectionElements = 0,
   totalSectionElements = 0,
+  apiData = null,
 } = {}) {
+  // Prefer SCFTA's exact per-section inventory JSON when available, falling back to DOM extraction.
+  if (apiData) {
+    const apiDetails = parseScftaPerformanceInventory(apiData);
+    if (apiDetails) return apiDetails;
+  }
+
   const domSources = [];
   if (Array.isArray(domHints)) {
     for (const hint of domHints) {
@@ -206,7 +559,9 @@ export function extractAvailabilityDetails({
   }
 
   const details = {
+    source: 'dom',
     sections,
+    sectionBreakdown: [],
     prices,
     priceRange,
     seatCount,
@@ -214,18 +569,42 @@ export function extractAvailabilityDetails({
     availableSectionsCount: availableSectionElements > 0 ? availableSectionElements : null,
     totalSectionsCount: totalSectionElements > 0 ? totalSectionElements : null,
     sectionCountText,
+    isGA: false,
+    venue: null,
+    additionalAvailableDatesCount: 0,
   };
 
   const summary = formatAvailabilityDetails(details);
-  return summary ? { ...details, summary } : null;
+  return summary ? { ...details, summary, multilineSummary: summary } : null;
 }
 
 /**
  * Formats extracted availability details into a compact single-line hint string
- * suitable for desktop notifications, ntfy.sh pushes, and dashboard summaries.
+ * suitable for popup status, check history, and fallback notifications.
  */
 export function formatAvailabilityDetails(details) {
   if (!details) return '';
+
+  if (Array.isArray(details.sectionBreakdown) && details.sectionBreakdown.length > 0) {
+    const headParts = [];
+    if (details.seatCountText) headParts.push(details.seatCountText);
+    if (details.priceRange) headParts.push(details.priceRange);
+    if (details.isGA) headParts.push('General Admission');
+
+    const topSections = details.sectionBreakdown.slice(0, 4).map(formatSectionItem);
+    const extra = details.sectionBreakdown.length - topSections.length;
+    if (extra > 0) topSections.push(`+${extra} more`);
+
+    const head = headParts.join(' · ');
+    const base = head ? `${head} — ${topSections.join('; ')}` : topSections.join('; ');
+    if (details.additionalAvailableDatesCount > 0) {
+      return `${base} (+${details.additionalAvailableDatesCount} other ${
+        details.additionalAvailableDatesCount === 1 ? 'date' : 'dates'
+      })`;
+    }
+    return base;
+  }
+
   const parts = [];
   if (Array.isArray(details.sections) && details.sections.length > 0) {
     const label = details.sections.length === 1 ? 'Section' : 'Sections';
@@ -358,6 +737,7 @@ export function classifyPageSnapshot(snapshot = {}) {
         availableSeatElements: rawAvailability?.availableSeatElements,
         availableSectionElements: rawAvailability?.availableSectionElements,
         totalSectionElements: rawAvailability?.totalSectionElements,
+        apiData: rawAvailability?.apiData || null,
       });
       const baseSummary = `Tickets may be available (${cleanSignals.slice(0, 3).join(', ')})`;
       return {

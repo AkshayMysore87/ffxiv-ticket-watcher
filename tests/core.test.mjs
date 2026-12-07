@@ -11,6 +11,7 @@ import {
   extractAvailabilityDetails,
   isQueueUrl,
   isTargetSeatUrl,
+  parseScftaPerformanceInventory,
 } from '../extension/src/shared/classifier.js';
 import {
   computeNextDelayMs,
@@ -389,4 +390,174 @@ test('sendDiscordWebhook includes structured embed fields when availabilityDetai
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('parseScftaPerformanceInventory merges duplicate section wings, classifies seat types, and calculates all-in prices', () => {
+  const details = parseScftaPerformanceInventory({
+    sectionAvailability: [
+      {
+        sectionGroupId: '1',
+        sectionGroupName: 'Orchestra',
+        totalAvailableSeats: 10,
+        sectionSeatSummaries: [
+          { sectionId: 21, zoneId: 7020, availableCount: 8 },
+          { sectionId: 26, zoneId: 7027, availableCount: 2 },
+        ],
+        zoneIds: [7020, 7027],
+      },
+      {
+        sectionGroupId: '2',
+        sectionGroupName: 'Box Circle',
+        totalAvailableSeats: 10,
+        sectionSeatSummaries: [{ sectionId: 31, zoneId: 7031, availableCount: 10 }],
+        zoneIds: [7031],
+      },
+      {
+        sectionGroupId: '3',
+        sectionGroupName: 'Box Circle',
+        totalAvailableSeats: 6,
+        sectionSeatSummaries: [{ sectionId: 32, zoneId: 7032, availableCount: 6 }],
+        zoneIds: [7032],
+      },
+      {
+        sectionGroupId: '4',
+        sectionGroupName: 'Grand Tier',
+        totalAvailableSeats: 0,
+        sectionSeatSummaries: [],
+        zoneIds: [7040],
+      },
+    ],
+    pricing: [
+      {
+        zoneId: 7020,
+        availableCount: 8,
+        zoneDescription: 'Orchestra',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 117.8, feeAmount: 21.2, priceDescription: 'Standard' }],
+      },
+      {
+        zoneId: 7027,
+        availableCount: 2,
+        zoneDescription: 'Accessibility Orchestra',
+        isAccessible: true,
+        prices: [{ isPromo: false, price: 88.14, feeAmount: 15.87, priceDescription: 'Standard' }],
+      },
+      {
+        zoneId: 7031,
+        availableCount: 10,
+        zoneDescription: 'Price 1 Obstructed Box Circle',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 100, feeAmount: 20, priceDescription: 'Standard' }],
+      },
+      {
+        zoneId: 7032,
+        availableCount: 6,
+        zoneDescription: 'Box Circle',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 150, feeAmount: 25, priceDescription: 'Standard' }],
+      },
+    ],
+    settings: {
+      performance: {
+        id: 32684,
+        bestSeatMap: { isGA: false },
+        facility: { description: 'Segerstrom Hall' },
+      },
+      facilitySettings: { accessibleZones: [7027] },
+      additionalPerformances: [
+        { performanceId: 32684, hasAvailability: true },
+        { performanceId: 32685, hasAvailability: true },
+        { performanceId: 32686, hasAvailability: false },
+      ],
+    },
+  });
+
+  assert.equal(details.source, 'scfta-api');
+  assert.equal(details.seatCount, 26);
+  assert.equal(details.priceRange, '$104.01–$175');
+  assert.equal(details.availableSectionsCount, 2);
+  assert.equal(details.totalSectionsCount, 3);
+  assert.equal(details.additionalAvailableDatesCount, 1);
+  assert.deepEqual(details.sections, ['Orchestra', 'Box Circle']);
+
+  // Orchestra: 8 standard + 2 accessible
+  assert.equal(details.sectionBreakdown[0].availableSeats, 10);
+  assert.equal(details.sectionBreakdown[0].priceRange, '$104.01–$139');
+  assert.equal(details.sectionBreakdown[0].seatTypesLabel, '8 standard, 2 accessible');
+
+  // Merged Box Circle wings: 6 standard + 10 obstructed
+  assert.equal(details.sectionBreakdown[1].availableSeats, 16);
+  assert.equal(details.sectionBreakdown[1].priceRange, '$120–$175');
+  assert.equal(details.sectionBreakdown[1].seatTypesLabel, '6 standard, 10 obstructed');
+
+  assert.match(details.multilineSummary, /26 seats available across 2 sections \(\$104\.01–\$175\)/);
+  assert.match(details.multilineSummary, /• Orchestra: 10 \(\$104\.01–\$139; 8 standard, 2 accessible\)/);
+  assert.match(details.multilineSummary, /• Box Circle: 16 \(\$120–\$175; 6 standard, 10 obstructed\)/);
+  assert.match(details.multilineSummary, /Also open on 1 other date\./);
+});
+
+test('parseScftaPerformanceInventory handles GA pricing-only and free-event responses', () => {
+  const ga = parseScftaPerformanceInventory({
+    sectionAvailability: [],
+    pricing: [
+      {
+        zoneId: 9001,
+        availableCount: 150,
+        zoneDescription: 'General Admission Standing',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 32, feeAmount: 8, priceDescription: 'Standard' }],
+      },
+      {
+        zoneId: 9002,
+        availableCount: 25,
+        zoneDescription: 'VIP General Admission',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 65, feeAmount: 10, priceDescription: 'VIP' }],
+      },
+    ],
+    settings: {
+      performance: { id: 32839, bestSeatMap: { isGA: true }, facility: { description: 'General Admission' } },
+      facilitySettings: { accessibleZones: [] },
+      additionalPerformances: [],
+    },
+  });
+
+  assert.equal(ga.isGA, true);
+  assert.equal(ga.seatCount, 175);
+  assert.equal(ga.priceRange, '$40–$75');
+  assert.equal(ga.sectionBreakdown[0].seatTypesLabel, 'standing only');
+  assert.equal(ga.sectionBreakdown[1].seatTypesLabel, 'VIP only');
+
+  const freeEvent = parseScftaPerformanceInventory({
+    sectionAvailability: [],
+    pricing: [
+      {
+        zoneId: 9999,
+        availableCount: 40,
+        zoneDescription: 'General Admission',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 0, feeAmount: 0, priceDescription: 'Free' }],
+      },
+    ],
+  });
+  assert.equal(freeEvent.priceRange, 'Free');
+  assert.equal(freeEvent.seatCount, 40);
+
+  // Empty pricing[] with open sectionAvailability (e.g. relocated event 32463) omits unknown price/seatType cleanly.
+  const unpriced = parseScftaPerformanceInventory({
+    sectionAvailability: [
+      {
+        sectionGroupId: '1',
+        sectionGroupName: 'Orchestra',
+        totalAvailableSeats: 318,
+        sectionSeatSummaries: [{ zoneId: 999, availableCount: 318 }],
+        zoneIds: [999],
+      },
+    ],
+    pricing: [],
+  });
+  assert.equal(unpriced.seatCount, 318);
+  assert.equal(unpriced.priceRange, null);
+  assert.equal(unpriced.sectionBreakdown[0].seatTypesLabel, '');
+  assert.equal(unpriced.multilineSummary, '318 seats available across 1 section\n• Orchestra: 318');
 });

@@ -6,7 +6,10 @@
  *   - Optional remote alerts via ntfy.sh push and Discord webhooks
  */
 import { MSG, STATES } from '../shared/constants.js';
-import { formatAvailabilityDetails } from '../shared/classifier.js';
+import {
+  formatAvailabilityDetails,
+  formatAvailabilityMultiline,
+} from '../shared/classifier.js';
 
 const OFFSCREEN_URL = 'src/offscreen/offscreen.html';
 
@@ -90,18 +93,81 @@ export async function stopAlarmAudio() {
   }
 }
 
-/** Appends formatted availability hints to a notification body unless already included. */
-function appendAvailabilityLine(message, availabilityDetails) {
+const MAX_DISCORD_SECTION_FIELDS = 10;
+
+/**
+ * Formats the body for desktop notifications and ntfy.sh pushes.
+ * Uses the scannable multi-line per-section breakdown when API inventory data is present,
+ * otherwise appends any DOM-extracted availability hints without duplication.
+ */
+function formatNotificationBody(message, availabilityDetails) {
+  if (Array.isArray(availabilityDetails?.sectionBreakdown) && availabilityDetails.sectionBreakdown.length > 0) {
+    return availabilityDetails.multilineSummary || formatAvailabilityMultiline(availabilityDetails);
+  }
   const detailsText = availabilityDetails?.summary || formatAvailabilityDetails(availabilityDetails);
   if (!detailsText) return message;
   if (String(message || '').includes(detailsText)) return message;
   return `${message}\n${detailsText}`;
 }
 
-/** Builds structured Discord embed fields for detected section, price, and seat-count hints. */
+/** Builds structured Discord embed fields for per-section breakdowns or DOM-extracted hints. */
 function buildDiscordAvailabilityFields(availabilityDetails) {
   if (!availabilityDetails) return [];
   const fields = [];
+
+  if (Array.isArray(availabilityDetails.sectionBreakdown) && availabilityDetails.sectionBreakdown.length > 0) {
+    const overviewParts = [];
+    if (availabilityDetails.seatCountText) overviewParts.push(availabilityDetails.seatCountText);
+    if (availabilityDetails.sectionCountText) overviewParts.push(availabilityDetails.sectionCountText);
+    if (overviewParts.length > 0) {
+      fields.push({
+        name: 'Availability',
+        value: overviewParts.join(' · '),
+        inline: true,
+      });
+    }
+    if (availabilityDetails.priceRange) {
+      fields.push({
+        name: availabilityDetails.prices?.length > 1 ? 'Price Range' : 'Price',
+        value: availabilityDetails.priceRange,
+        inline: true,
+      });
+    }
+    if (availabilityDetails.additionalAvailableDatesCount > 0) {
+      const n = availabilityDetails.additionalAvailableDatesCount;
+      fields.push({
+        name: 'Other Dates',
+        value: `${n} other ${n === 1 ? 'date' : 'dates'} open`,
+        inline: true,
+      });
+    }
+
+    for (const sec of availabilityDetails.sectionBreakdown.slice(0, MAX_DISCORD_SECTION_FIELDS)) {
+      const firstLine = [
+        `${sec.availableSeats.toLocaleString('en-US')} ${sec.availableSeats === 1 ? 'seat' : 'seats'}`,
+        sec.priceRange,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const value = sec.seatTypesLabel ? `${firstLine}\n${sec.seatTypesLabel}` : firstLine;
+      fields.push({
+        name: sec.name.slice(0, 256),
+        value,
+        inline: true,
+      });
+    }
+
+    const overflow = availabilityDetails.sectionBreakdown.length - MAX_DISCORD_SECTION_FIELDS;
+    if (overflow > 0) {
+      fields.push({
+        name: 'More Sections',
+        value: `+${overflow} additional open ${overflow === 1 ? 'section' : 'sections'} on page`,
+        inline: true,
+      });
+    }
+    return fields;
+  }
+
   if (Array.isArray(availabilityDetails.sections) && availabilityDetails.sections.length > 0) {
     fields.push({
       name: availabilityDetails.sections.length === 1 ? 'Section' : 'Sections',
@@ -141,7 +207,7 @@ export async function showDesktopNotification({
     type: 'basic',
     iconUrl: chrome.runtime.getURL('icons/icon128.png'),
     title,
-    message: appendAvailabilityLine(message, availabilityDetails),
+    message: formatNotificationBody(message, availabilityDetails),
     priority: 2,
     requireInteraction,
   };
@@ -176,7 +242,7 @@ export async function sendNtfyPush({
   try {
     const numericPriority =
       typeof priority === 'number' ? priority : (NTFY_PRIORITY[priority] ?? 5);
-    const enrichedMessage = appendAvailabilityLine(message, availabilityDetails);
+    const enrichedMessage = formatNotificationBody(message, availabilityDetails);
     // Publish as JSON to the ntfy root endpoint so UTF-8 titles (e.g., em dashes)
     // never violate Fetch's ISO-8859-1 HTTP header ByteString restriction.
     const res = await fetch('https://ntfy.sh/', {
@@ -210,9 +276,17 @@ export async function sendDiscordWebhook({
   if (!webhookUrl) return { skipped: true };
   try {
     const fields = buildDiscordAvailabilityFields(availabilityDetails);
+    const hasRichBreakdown =
+      Array.isArray(availabilityDetails?.sectionBreakdown) &&
+      availabilityDetails.sectionBreakdown.length > 0;
+    const headline = hasRichBreakdown
+      ? `${availabilityDetails.seatCountText || 'Tickets available'}${
+          availabilityDetails.venue ? ` — ${availabilityDetails.venue}` : ''
+        }`
+      : message;
     const embed = {
       title,
-      description: `${message}\n\n[Open SCFTA Seat Page](${targetUrl})`,
+      description: `${headline}\n\n[Open SCFTA Seat Page](${targetUrl})`,
       color: color ?? 0x16a34a,
       timestamp: new Date().toISOString(),
     };
