@@ -46,8 +46,9 @@ const STATIC_SECTION_FILTER_RE =
 // Hovered/selected unavailable section popup (e.g., "GRAND TIER\nVirtual View\nNo seats available").
 const UNAVAILABLE_SECTION_POPUP_RE = /[^\n]+\n(?:Virtual View\n)?No seats available\b/gi;
 
-// Ticket dollar amounts (e.g., $69, $129.50, $1,250.00).
-const PRICE_RE = /\$([1-9]\d{0,3}(?:,\d{3})*(?:\.\d{2})?)\b/g;
+// Ticket dollar amounts (e.g., $69, $53.1, $129.50, $1,250.00).
+// SCFTA renders raw JS floats without .toFixed(2), so 1-decimal prices like "$53.1" or "$17.7" occur.
+const PRICE_RE = /\$([1-9]\d{0,3}(?:,\d{3})*(?:\.\d{1,2})?)(?!\d)/g;
 
 // Explicit available seat/ticket count phrases (intentionally ignores "Seats Selected 0").
 const SEAT_COUNT_PATTERNS = [

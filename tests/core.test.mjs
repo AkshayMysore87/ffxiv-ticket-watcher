@@ -320,6 +320,20 @@ test('extractAvailabilityDetails extracts sections, price range, and seat count 
   assert.equal(fallbackCount.seatCount, 1);
   assert.equal(fallbackCount.seatCountText, '1 seat available');
   assert.equal(fallbackCount.summary, 'Section: Price Level 2 · Price: $95.50 · 1 seat available');
+
+  // SCFTA renders 1-decimal floats (e.g., "$53.1", "$17.7") without trailing zeros.
+  const oneDecimalRange = extractAvailabilityDetails({
+    bodyText: 'By price range:\n$53.1\n$265.1',
+  });
+  assert.deepEqual(oneDecimalRange.prices, [53.1, 265.1]);
+  assert.equal(oneDecimalRange.priceRange, '$53.10–$265.10');
+
+  const dedupedSingle = extractAvailabilityDetails({
+    bodyText: 'By price range:\n$17.7\n$17.7\nPrice Range:\n$17.70\n$17.70',
+  });
+  assert.deepEqual(dedupedSingle.prices, [17.7]);
+  assert.equal(dedupedSingle.priceRange, '$17.70');
+  assert.equal(dedupedSingle.summary, 'Price: $17.70');
 });
 
 test('classifyPageSnapshot enriches AVAILABLE summary and returns structured availabilityDetails', () => {
