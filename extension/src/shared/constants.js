@@ -7,6 +7,7 @@
 export const STORAGE_KEYS = Object.freeze({
   SETTINGS: 'watcherSettings',
   STATE: 'watcherState',
+  UPDATE_INFO: 'updateInfo',
 });
 
 // Finite set of states the ticket watcher can be in at any time.
@@ -25,6 +26,7 @@ export const ALARMS = Object.freeze({
   NEXT_CHECK: 'ffxiv-next-check',         // Schedules the next jittered page refresh
   CHECK_WATCHDOG: 'ffxiv-check-watchdog', // Failsafe if the content script never reports back
   RENOTIFY: 'ffxiv-renotify',             // Repeats desktop notifications every minute during an alarm
+  UPDATE_CHECK: 'ffxiv-update-check',     // Periodic lightweight check against GitHub updates.json
 });
 
 // Message types exchanged via chrome.runtime.sendMessage between popup, content, offscreen, and background.
@@ -39,6 +41,9 @@ export const MSG = Object.freeze({
   SILENCE_ALARM: 'SILENCE_ALARM',
   SAVE_SETTINGS: 'SAVE_SETTINGS',
   CLEAR_HISTORY: 'CLEAR_HISTORY',
+  CHECK_FOR_UPDATES: 'CHECK_FOR_UPDATES',
+  DISMISS_UPDATE: 'DISMISS_UPDATE',
+  DISMISS_JUST_UPDATED: 'DISMISS_JUST_UPDATED',
 
   // Content script (detector.js) -> Background lifecycle & interaction messages
   DETECTOR_HANDSHAKE: 'DETECTOR_HANDSHAKE',
@@ -62,8 +67,36 @@ export const DEFAULT_SETTINGS = Object.freeze({
   soundVolume: 0.6,
   alertOnChangedUnknown: true,
   alertOnQueue: false,
+  checkForUpdates: true,
   ntfyTopic: '',
   discordWebhookUrl: '',
+});
+
+// Remote release metadata & link endpoints (public GitHub repo; no API rate-limit or extra host permissions).
+export const UPDATE_CONFIG = Object.freeze({
+  MANIFEST_URL: 'https://raw.githubusercontent.com/AkshayMysore87/ffxiv-ticket-watcher/main/updates.json',
+  RELEASES_URL: 'https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases',
+  CHANGELOG_URL: 'https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md',
+  CHECK_INTERVAL_MINUTES: 12 * 60,        // Background poll cadence (12 hours)
+  STALE_AFTER_MS: 12 * 60 * 60 * 1000,    // Skip redundant automatic checks within 12 hours
+  FETCH_TIMEOUT_MS: 8000,                 // Abort slow network requests cleanly
+});
+
+// Cached update-check state persisted in chrome.storage.local.
+export const DEFAULT_UPDATE_INFO = Object.freeze({
+  currentVersion: null,
+  latestVersion: null,
+  updateAvailable: false,
+  releasedAt: null,
+  urgency: 'optional',        // 'optional' | 'recommended' | 'critical'
+  summary: '',
+  downloadUrl: null,
+  zipUrl: null,
+  changelogUrl: null,
+  dismissedVersion: null,     // Version string the user dismissed in the popup banner
+  justUpdatedFrom: null,      // Previous version after an extension upgrade (one-time notice)
+  lastCheckedAt: null,
+  lastError: null,
 });
 
 // Initial runtime state persisted in chrome.storage.local so service worker restarts keep context.

@@ -7,6 +7,7 @@
 import {
   DEFAULT_SETTINGS,
   DEFAULT_STATE,
+  DEFAULT_UPDATE_INFO,
   MAX_HISTORY_ITEMS,
   STORAGE_KEYS,
 } from './constants.js';
@@ -80,6 +81,7 @@ export function normalizeSettings(partial = {}) {
     soundVolume: clampNumber(merged.soundVolume, 0.1, 1.0, DEFAULT_SETTINGS.soundVolume),
     alertOnChangedUnknown: Boolean(merged.alertOnChangedUnknown),
     alertOnQueue: Boolean(merged.alertOnQueue),
+    checkForUpdates: Boolean(merged.checkForUpdates),
     ntfyTopic: sanitizeNtfyTopic(merged.ntfyTopic),
     discordWebhookUrl: sanitizeDiscordWebhook(merged.discordWebhookUrl),
   };
@@ -123,4 +125,18 @@ export async function appendHistory(entry) {
 /** Empties the recorded check history while leaving all other watcher state intact. */
 export async function clearHistory() {
   return updateState({ history: [] });
+}
+
+/** Reads persisted extension update-check metadata, filling in any newly added defaults. */
+export async function getUpdateInfo() {
+  const data = await chrome.storage.local.get(STORAGE_KEYS.UPDATE_INFO);
+  return { ...DEFAULT_UPDATE_INFO, ...(data[STORAGE_KEYS.UPDATE_INFO] || {}) };
+}
+
+/** Applies a shallow `patch` to persisted update-check metadata and returns the updated object. */
+export async function updateUpdateInfo(patch) {
+  const current = await getUpdateInfo();
+  const next = { ...current, ...patch };
+  await chrome.storage.local.set({ [STORAGE_KEYS.UPDATE_INFO]: next });
+  return next;
 }

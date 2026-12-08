@@ -13,8 +13,13 @@ function matchesUrlPattern(url, pattern) {
   return new RegExp(`^${escaped}$`).test(url || '');
 }
 
-export function createChromeMock({ initialStorage = {}, initialTabs = [] } = {}) {
+export function createChromeMock({
+  initialStorage = {},
+  initialTabs = [],
+  manifestVersion = '1.1.0',
+} = {}) {
   const storage = structuredClone(initialStorage);
+  let currentManifestVersion = manifestVersion;
   const alarms = new Map();
   const tabs = new Map();
   const notifications = [];
@@ -169,6 +174,11 @@ export function createChromeMock({ initialStorage = {}, initialTabs = [] } = {})
     },
 
     runtime: {
+      getManifest() {
+        return currentManifestVersion == null
+          ? {}
+          : { version: currentManifestVersion };
+      },
       getURL(path) {
         return `chrome-extension://test-ext-id/${String(path || '').replace(/^\/+/, '')}`;
       },
@@ -218,6 +228,9 @@ export function createChromeMock({ initialStorage = {}, initialTabs = [] } = {})
     },
     get keepAwakeLevel() {
       return keepAwakeLevel;
+    },
+    setManifestVersion(version) {
+      currentManifestVersion = version;
     },
     setTabUrl(tabId, url) {
       const tab = tabs.get(tabId);

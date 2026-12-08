@@ -6,8 +6,22 @@
  * `watcher.js`, `notifier.js`, and `storage.js`.
  */
 import { ALARMS, MSG } from '../shared/constants.js';
-import { clearHistory, getSettings, getState, saveSettings } from '../shared/storage.js';
+import {
+  clearHistory,
+  getSettings,
+  getState,
+  getUpdateInfo,
+  saveSettings,
+} from '../shared/storage.js';
 import { dispatchAlert } from './notifier.js';
+import {
+  checkForUpdates,
+  dismissJustUpdated,
+  dismissUpdate,
+  getInstalledVersion,
+  initUpdater,
+  syncUpdateSchedule,
+} from './updater.js';
 import {
   focusWatchedTab,
   handleDetectorHandshake,
@@ -30,8 +44,16 @@ import {
 async function handleMessage(message, sender) {
   switch (message?.type) {
     case MSG.GET_STATUS: {
-      const [settings, state] = await Promise.all([getSettings(), getState()]);
-      return { ok: true, settings, state };
+      const [settings, state, rawUpdateInfo] = await Promise.all([
+        getSettings(),
+        getState(),
+        getUpdateInfo(),
+      ]);
+      const updateInfo = {
+        ...rawUpdateInfo,
+        currentVersion: rawUpdateInfo.currentVersion || getInstalledVersion(),
+      };
+      return { ok: true, settings, state, updateInfo };
     }
     case MSG.START_WATCHING:
       return { ok: true, state: await startWatching() };
@@ -53,9 +75,22 @@ async function handleMessage(message, sender) {
     case MSG.SAVE_SETTINGS: {
       const settings = await saveSettings(message.settings || {});
       const state = await getState();
-      // Immediately apply changes to the keep-awake toggle while watching is active.
+      // Immediately apply changes to keep-awake and automatic update checks.
       syncKeepAwake(state.enabled, settings);
+      await syncUpdateSchedule(settings);
       return { ok: true, settings };
+    }
+    case MSG.CHECK_FOR_UPDATES: {
+      const updateInfo = await checkForUpdates({ force: Boolean(message.force) });
+      return { ok: true, updateInfo };
+    }
+    case MSG.DISMISS_UPDATE: {
+      const updateInfo = await dismissUpdate(message.version);
+      return { ok: true, updateInfo };
+    }
+    case MSG.DISMISS_JUST_UPDATED: {
+      const updateInfo = await dismissJustUpdated();
+      return { ok: true, updateInfo };
     }
     case MSG.TEST_ALERT: {
       const settings = await getSettings();
@@ -106,7 +141,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-// Dispatch scheduled polling, check watchdog timeouts, and alarm re-notification reminders.
+// Dispatch scheduled polling, check watchdog timeouts, alarm re-notification reminders, and update checks.
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARMS.NEXT_CHECK) {
     runCheck().catch(console.error);
@@ -114,6 +149,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     handleWatchdogTimeout().catch(console.error);
   } else if (alarm.name === ALARMS.RENOTIFY) {
     handleRenotifyAlarm().catch(console.error);
+  } else if (alarm.name === ALARMS.UPDATE_CHECK) {
+    checkForUpdates({ force: false }).catch(console.error);
   }
 });
 
@@ -141,11 +178,13 @@ chrome.notifications.onButtonClicked.addListener((_notifId, buttonIndex) => {
   }
 });
 
-// Restore badge, keep-awake state, and polling schedule after extension install/reload or browser restart.
-chrome.runtime.onInstalled.addListener(() => {
+// Restore badge, keep-awake state, polling schedule, and update checker after install/reload or browser restart.
+chrome.runtime.onInstalled.addListener((details) => {
   restoreOnStartup().catch(console.error);
+  initUpdater({ details }).catch(console.error);
 });
 
 chrome.runtime.onStartup.addListener(() => {
   restoreOnStartup().catch(console.error);
+  initUpdater().catch(console.error);
 });

@@ -6,13 +6,14 @@
  *   - Renders status, metrics, and check history from persisted state
  *   - Stays live-synced while open via `chrome.storage.onChanged` and a 1s countdown tick
  */
-import { MSG, STATES, STORAGE_KEYS } from '../shared/constants.js';
+import { MSG, STATES, STORAGE_KEYS, UPDATE_CONFIG } from '../shared/constants.js';
 
 // Shorthand element lookup helper for popup.html IDs.
 const $ = (id) => document.getElementById(id);
 
 let latestState = null;
 let latestSettings = null;
+let latestUpdateInfo = null;
 let countdownTimer = null;
 
 /** Sends a typed command message to the background service worker. */
@@ -219,6 +220,88 @@ function renderHistory(history) {
   }
 }
 
+/** Formats a version string for display (`v1.1.0`). */
+function formatVersionLabel(ver) {
+  const clean = String(ver || '').trim().replace(/^v/i, '');
+  return clean ? `v${clean}` : 'v0.0.0';
+}
+
+/** Renders the header version pill, Dashboard update/post-update banners, and Settings update card. */
+function renderUpdateUi(updateInfo) {
+  latestUpdateInfo = updateInfo || null;
+  const manifestVersion = chrome.runtime?.getManifest?.()?.version || '0.0.0';
+  const currentVersion = updateInfo?.currentVersion || manifestVersion;
+  const currentLabel = formatVersionLabel(currentVersion);
+  const changelogUrl = updateInfo?.changelogUrl || UPDATE_CONFIG.CHANGELOG_URL;
+  const downloadUrl = updateInfo?.downloadUrl || UPDATE_CONFIG.RELEASES_URL;
+  const hasUpdate = Boolean(updateInfo?.updateAvailable && updateInfo?.latestVersion);
+  const latestLabel = hasUpdate ? formatVersionLabel(updateInfo.latestVersion) : null;
+
+  // Header version pill (always links to CHANGELOG.md / release page; shows subtle dot when an update exists).
+  const versionPill = $('version-pill');
+  $('version-label').textContent = currentLabel;
+  $('version-dot').classList.toggle('hidden', !hasUpdate);
+  versionPill.classList.toggle('has-update', hasUpdate);
+  versionPill.href = hasUpdate ? downloadUrl : changelogUrl;
+  versionPill.title = hasUpdate
+    ? `Update ${latestLabel} available — click to view release`
+    : `Installed ${currentLabel} — click to view changelog`;
+
+  // Dashboard dismissible update banner.
+  const updateBanner = $('update-banner');
+  const dismissedForThisVersion =
+    hasUpdate && updateInfo.dismissedVersion === updateInfo.latestVersion;
+  const showUpdateBanner = hasUpdate && !dismissedForThisVersion;
+  updateBanner.classList.toggle('hidden', !showUpdateBanner);
+  updateBanner.classList.toggle('update-critical', updateInfo?.urgency === 'critical');
+
+  if (showUpdateBanner) {
+    const prefix = updateInfo.urgency === 'critical' ? 'Important update' : 'Update available';
+    $('update-banner-title').textContent = `${prefix}: ${latestLabel} (installed ${currentLabel})`;
+
+    const summaryEl = $('update-banner-summary');
+    const summaryText = (updateInfo.summary || '').trim();
+    summaryEl.textContent = summaryText;
+    summaryEl.classList.toggle('hidden', !summaryText);
+
+    $('link-update-download').href = downloadUrl;
+    $('link-update-changelog').href = changelogUrl;
+  }
+
+  // Dashboard one-time post-update "What's new" banner.
+  const justUpdatedBanner = $('just-updated-banner');
+  const justUpdatedFrom = updateInfo?.justUpdatedFrom || null;
+  justUpdatedBanner.classList.toggle('hidden', !justUpdatedFrom);
+  if (justUpdatedFrom) {
+    $('just-updated-text').textContent =
+      `Updated to ${currentLabel} (from ${formatVersionLabel(justUpdatedFrom)}).`;
+    $('link-just-updated-changelog').href = changelogUrl;
+  }
+
+  // Settings tab Updates & Version card.
+  $('settings-version-text').textContent = currentLabel;
+  const statusEl = $('settings-update-status');
+  statusEl.classList.remove('has-update', 'has-error');
+
+  if (hasUpdate) {
+    const releasedSuffix = updateInfo.releasedAt ? ` (${updateInfo.releasedAt})` : '';
+    statusEl.textContent = `New version ${latestLabel} available${releasedSuffix}.`;
+    statusEl.classList.add('has-update');
+  } else if (updateInfo?.lastError) {
+    statusEl.textContent = `Last update check failed: ${updateInfo.lastError}`;
+    statusEl.classList.add('has-error');
+  } else if (updateInfo?.lastCheckedAt) {
+    statusEl.textContent = `Up to date · checked at ${formatTime(updateInfo.lastCheckedAt)}`;
+  } else {
+    statusEl.textContent = 'Not checked yet.';
+  }
+
+  const settingsDownload = $('link-settings-download');
+  settingsDownload.classList.toggle('hidden', !hasUpdate);
+  settingsDownload.href = downloadUrl;
+  $('link-settings-changelog').href = changelogUrl;
+}
+
 /** Populates the Settings form inputs from normalized persisted settings. */
 function populateSettingsForm(settings) {
   $('input-targetUrl').value = settings.targetUrl;
@@ -232,6 +315,7 @@ function populateSettingsForm(settings) {
   $('volume-label').textContent = `${Math.round(settings.soundVolume * 100)}%`;
   $('input-alertOnChangedUnknown').checked = settings.alertOnChangedUnknown;
   $('input-alertOnQueue').checked = settings.alertOnQueue;
+  $('input-checkForUpdates').checked = settings.checkForUpdates;
   $('input-ntfyTopic').value = settings.ntfyTopic;
   $('input-discordWebhookUrl').value = settings.discordWebhookUrl;
 }
@@ -299,6 +383,39 @@ function wireEvents() {
     if (res?.state && latestSettings) renderStatus(res.state, latestSettings);
   });
 
+  $('btn-dismiss-update').addEventListener('click', async () => {
+    const res = await send(MSG.DISMISS_UPDATE, {
+      version: latestUpdateInfo?.latestVersion,
+    });
+    if (res?.updateInfo) renderUpdateUi(res.updateInfo);
+  });
+
+  $('btn-dismiss-just-updated').addEventListener('click', async () => {
+    const res = await send(MSG.DISMISS_JUST_UPDATED);
+    if (res?.updateInfo) renderUpdateUi(res.updateInfo);
+  });
+
+  $('btn-check-updates').addEventListener('click', async () => {
+    const btn = $('btn-check-updates');
+    const statusEl = $('settings-update-status');
+    btn.disabled = true;
+    btn.textContent = 'Checking...';
+    statusEl.classList.remove('has-update', 'has-error');
+    statusEl.textContent = 'Checking GitHub for updates...';
+    try {
+      const res = await send(MSG.CHECK_FOR_UPDATES, { force: true });
+      if (res?.updateInfo) {
+        renderUpdateUi(res.updateInfo);
+      } else {
+        statusEl.textContent = res?.error || 'Unable to check for updates.';
+        statusEl.classList.add('has-error');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Check for Updates';
+    }
+  });
+
   // Live-update the volume percentage label as the user drags the range slider.
   $('input-soundVolume').addEventListener('input', (e) => {
     $('volume-label').textContent = `${Math.round(Number(e.target.value) * 100)}%`;
@@ -317,6 +434,7 @@ function wireEvents() {
       soundVolume: Number($('input-soundVolume').value),
       alertOnChangedUnknown: $('input-alertOnChangedUnknown').checked,
       alertOnQueue: $('input-alertOnQueue').checked,
+      checkForUpdates: $('input-checkForUpdates').checked,
       ntfyTopic: $('input-ntfyTopic').value,
       discordWebhookUrl: $('input-discordWebhookUrl').value,
     };
@@ -331,20 +449,25 @@ function wireEvents() {
     }
   });
 
-  // Automatically re-render whenever the background worker updates persisted state/settings.
+  // Automatically re-render whenever the background worker updates persisted state/settings/updateInfo.
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (changes[STORAGE_KEYS.STATE] || changes[STORAGE_KEYS.SETTINGS]) {
+    if (
+      changes[STORAGE_KEYS.STATE] ||
+      changes[STORAGE_KEYS.SETTINGS] ||
+      changes[STORAGE_KEYS.UPDATE_INFO]
+    ) {
       refresh();
     }
   });
 }
 
-/** Fetches the latest state + settings from the background worker and refreshes the Dashboard. */
+/** Fetches the latest state + settings + update metadata from the background worker and refreshes UI. */
 async function refresh() {
   const res = await send(MSG.GET_STATUS);
   if (res?.ok) {
     renderStatus(res.state, res.settings);
+    renderUpdateUi(res.updateInfo);
   }
 }
 
@@ -355,6 +478,18 @@ async function init() {
   if (res?.ok) {
     populateSettingsForm(res.settings);
     renderStatus(res.state, res.settings);
+    renderUpdateUi(res.updateInfo);
+
+    // Kick off a quiet background check if auto-updates are enabled and cache is missing/stale.
+    const lastChecked = res.updateInfo?.lastCheckedAt || 0;
+    const isStale = !lastChecked || Date.now() - lastChecked >= UPDATE_CONFIG.STALE_AFTER_MS;
+    if (res.settings?.checkForUpdates && isStale) {
+      send(MSG.CHECK_FOR_UPDATES, { force: false })
+        .then((u) => {
+          if (u?.updateInfo) renderUpdateUi(u.updateInfo);
+        })
+        .catch(() => {});
+    }
   }
   // Tick the "Next Check" countdown every second while the popup remains open.
   countdownTimer = setInterval(() => {

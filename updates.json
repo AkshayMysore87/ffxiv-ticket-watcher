@@ -1,0 +1,9 @@
+{
+  "latestVersion": "1.1.0",
+  "releasedAt": "2026-12-07",
+  "urgency": "optional",
+  "summary": "In-extension update notifications, version badge, changelog links, and release packaging.",
+  "downloadUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/tag/v1.1.0",
+  "zipUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/download/v1.1.0/ffxiv-ticket-watcher-v1.1.0.zip",
+  "changelogUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md#110---2026-12-07"
+}

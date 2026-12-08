@@ -10,8 +10,21 @@
     <header class="header">
       <div class="brand">
         <img src="../../icons/icon32.png" alt="" class="brand-icon" />
-        <div>
-          <h1>FFXIV Ticket Watcher</h1>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>FFXIV Ticket Watcher</h1>
+            <a
+              id="version-pill"
+              class="version-pill"
+              href="https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="View changelog on GitHub"
+            >
+              <span id="version-dot" class="version-dot hidden" aria-hidden="true"></span>
+              <span id="version-label">v1.1.0</span>
+            </a>
+          </div>
           <p class="subtitle">Eorzean Symphony 2027 · SCFTA</p>
         </div>
       </div>
@@ -25,6 +38,57 @@
       <div id="alarm-banner" class="alarm-banner hidden">
         <span>Alarm is ringing!</span>
         <button id="btn-silence" class="btn btn-danger-solid" type="button">Silence Alarm</button>
+      </div>
+
+      <div id="update-banner" class="update-banner hidden" role="status">
+        <div class="update-banner-head">
+          <strong id="update-banner-title" class="update-banner-title">Update available</strong>
+          <button
+            id="btn-dismiss-update"
+            class="icon-dismiss-btn"
+            type="button"
+            aria-label="Dismiss update notification"
+            title="Dismiss for this version"
+          >×</button>
+        </div>
+        <p id="update-banner-summary" class="update-banner-summary hidden"></p>
+        <p class="update-banner-hint">Replace files in your existing extension/ folder &amp; reload to keep settings.</p>
+        <div class="update-banner-actions">
+          <a
+            id="link-update-download"
+            class="btn btn-info-solid btn-compact"
+            href="https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Download Update</a>
+          <a
+            id="link-update-changelog"
+            class="btn btn-secondary btn-compact"
+            href="https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Changelog</a>
+        </div>
+      </div>
+
+      <div id="just-updated-banner" class="just-updated-banner hidden" role="status">
+        <div class="just-updated-body">
+          <span id="just-updated-text">Updated extension!</span>
+          <a
+            id="link-just-updated-changelog"
+            class="inline-link"
+            href="https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md"
+            target="_blank"
+            rel="noopener noreferrer"
+          >View changelog</a>
+        </div>
+        <button
+          id="btn-dismiss-just-updated"
+          class="icon-dismiss-btn"
+          type="button"
+          aria-label="Dismiss update notice"
+          title="Dismiss"
+        >×</button>
       </div>
 
       <section class="status-card">
@@ -120,6 +184,10 @@
             <input id="input-alertOnQueue" type="checkbox" />
             <span>Notify if Queue-it waiting room activates</span>
           </label>
+          <label class="toggle">
+            <input id="input-checkForUpdates" type="checkbox" />
+            <span>Check for extension updates automatically</span>
+          </label>
         </div>
 
         <hr class="divider" />
@@ -138,6 +206,35 @@
           <button type="submit" class="btn btn-primary">Save Settings</button>
           <span id="settings-saved" class="saved-msg hidden">Saved!</span>
         </div>
+
+        <hr class="divider" />
+
+        <section class="update-settings-card">
+          <div class="update-settings-head">
+            <span class="update-settings-title">Extension Updates</span>
+            <span id="settings-version-text" class="update-settings-version">v1.1.0</span>
+          </div>
+          <p id="settings-update-status" class="update-settings-status">Checking update status...</p>
+          <div class="update-settings-actions">
+            <button id="btn-check-updates" type="button" class="btn btn-secondary btn-compact">
+              Check for Updates
+            </button>
+            <a
+              id="link-settings-download"
+              class="btn btn-info-solid btn-compact hidden"
+              href="https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Download</a>
+            <a
+              id="link-settings-changelog"
+              class="inline-link"
+              href="https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Changelog</a>
+          </div>
+        </section>
       </form>
     </main>
 
