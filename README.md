@@ -90,7 +90,7 @@ All settings are configured inside the extension's **Settings** tab:
 - **Bring SCFTA tab to front when tickets appear**: Focuses the ticket tab and window on an `AVAILABLE` alert (default `On`).
 - **Play offscreen alarm sound & Alarm volume**: Toggles Web Audio chime and volume (`10%–100%`, default `60%`).
 - **Soft alert when "no tickets" disappears without seat UI**: Alerts on `CHANGED_UNKNOWN` states (default `On`).
-- **Notify if Queue-it waiting room activates**: Sends a desktop heads-up if Queue-it triggers (default `Off`).
+- **Notify if Queue-it waiting room activates (desktop + ntfy/Discord)**: Sends a desktop heads-up—and forwards to any configured `ntfy.sh` topic or Discord webhook—if Queue-it triggers (default `Off`).
 - **Check for extension updates automatically**: Checks `updates.json` on GitHub every 12 hours and notifies via a subtle banner in the popup when a newer release exists (default `On`). You can also trigger a manual check anytime under **Settings → Extension Updates**.
 
 ### Optional: Phone Push via `ntfy.sh`

@@ -255,12 +255,19 @@ export async function sendNtfyPush({
   message,
   clickUrl,
   priority = 'urgent',
+  tags = null,
   availabilityDetails = null,
 }) {
   if (!topic) return { skipped: true };
   try {
     const numericPriority =
       typeof priority === 'number' ? priority : (NTFY_PRIORITY[priority] ?? 5);
+    const resolvedTags =
+      Array.isArray(tags) && tags.length > 0
+        ? tags
+        : numericPriority >= 5
+          ? ['rotating_light', 'musical_note']
+          : ['warning'];
     const enrichedMessage = formatNotificationBody(message, availabilityDetails);
     // Publish as JSON to the ntfy root endpoint so UTF-8 titles (e.g., em dashes)
     // never violate Fetch's ISO-8859-1 HTTP header ByteString restriction.
@@ -272,7 +279,7 @@ export async function sendNtfyPush({
         title,
         message: `${enrichedMessage}\n${clickUrl}`,
         priority: numericPriority,
-        tags: numericPriority >= 5 ? ['rotating_light', 'musical_note'] : ['warning'],
+        tags: resolvedTags,
         click: clickUrl,
       }),
     });
@@ -290,6 +297,7 @@ export async function sendDiscordWebhook({
   message,
   targetUrl,
   color,
+  footerText = null,
   availabilityDetails = null,
 }) {
   if (!webhookUrl) return { skipped: true };
@@ -307,7 +315,9 @@ export async function sendDiscordWebhook({
     if (fields.length > 0) {
       embed.fields = fields;
     }
-    if (hasRichBreakdown) {
+    if (footerText) {
+      embed.footer = { text: footerText };
+    } else if (hasRichBreakdown) {
       embed.footer = { text: 'Reloads paused automatically · Click the link to pick seats' };
     }
     const res = await fetch(webhookUrl, {
@@ -371,4 +381,38 @@ export async function dispatchAlert({
 
   const [desktop, audio, ntfy, discord] = await Promise.all(tasks);
   return { desktop, audio, ntfy, discord };
+}
+
+/**
+ * Dispatches a Queue-it waiting room heads-up notification across desktop and any
+ * configured remote channels (ntfy.sh / Discord). Does not start looping alarm audio.
+ */
+export async function dispatchQueueAlert({ title, message, settings, targetUrl }) {
+  const [desktop, ntfy, discord] = await Promise.all([
+    showDesktopNotification({
+      id: 'ffxiv-queue-alert',
+      title,
+      message,
+      requireInteraction: false,
+      includeButtons: true,
+    }),
+    sendNtfyPush({
+      topic: settings.ntfyTopic,
+      title,
+      message,
+      clickUrl: targetUrl,
+      priority: 'high',
+      tags: ['hourglass_flowing_sand', 'ticket'],
+    }),
+    sendDiscordWebhook({
+      webhookUrl: settings.discordWebhookUrl,
+      title,
+      message,
+      targetUrl,
+      color: 0xca8a04,
+      footerText: 'Reloads paused automatically · Keep the watched browser tab open',
+    }),
+  ]);
+
+  return { desktop, ntfy, discord };
 }

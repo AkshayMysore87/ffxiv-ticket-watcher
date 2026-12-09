@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-08
+
+### Added
+- **Remote Queue-it alerts (`ntfy.sh` & Discord)**: When **Notify if Queue-it waiting room activates** is enabled in Settings, `IN_QUEUE` events now also forward to any configured `ntfy.sh` topic (high priority with hourglass/ticket tags) and Discord webhook (Queue-it gold embed with a reminder to keep the watched tab open), deduplicated across repeated Queue-it tab updates.
+
+### Changed
+- **Settings UI label**: Clarified the Queue-it toggle label to **Notify if Queue-it waiting room activates (desktop + ntfy/Discord)**.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
@@ -28,6 +36,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Popup Dashboard & Settings UI**: Live watcher status, countdown timer, rolling 50-check history, and sanitized Settings form stored strictly locally in `chrome.storage.local`.
 - **Offline automated test suite**: Zero-dependency Node.js test suite (`node --test`) covering `classifier.js`, `scheduler.js`, `storage.js`, `watcher.js`, and `detector.js`.
 
-[Unreleased]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/tag/v1.0.0

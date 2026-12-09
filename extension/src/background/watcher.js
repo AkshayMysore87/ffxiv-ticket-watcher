@@ -18,6 +18,7 @@ import { computeNextDelayMs, computeWatchdogMinutes } from '../shared/scheduler.
 import { appendHistory, getSettings, getState, updateState } from '../shared/storage.js';
 import {
   dispatchAlert,
+  dispatchQueueAlert,
   showDesktopNotification,
   stopAlarmAudio,
   updateBadge,
@@ -231,12 +232,11 @@ async function enterQueueState(tabId, url, settings, prevState) {
   if (!alreadyQueued) {
     nextState = await appendHistory({ at: Date.now(), state: STATES.IN_QUEUE, summary: message, url });
     if (settings.alertOnQueue) {
-      await showDesktopNotification({
-        id: 'ffxiv-queue-alert',
+      await dispatchQueueAlert({
         title: 'FFXIV Watcher — Queue-it Active',
         message,
-        requireInteraction: false,
-        includeButtons: true,
+        settings,
+        targetUrl: settings.targetUrl,
       });
     }
   }

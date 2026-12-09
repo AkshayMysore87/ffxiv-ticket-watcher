@@ -384,6 +384,74 @@ test('handleTabUpdated detects Queue-it redirect and deduplicates repeated IN_QU
   });
 });
 
+test('IN_QUEUE forwards alerts to desktop, ntfy.sh, and Discord when alertOnQueue is enabled (and skips all when off)', async () => {
+  // Case 1: alertOnQueue: false -> neither desktop nor remote pushes fire even when configured.
+  await withMockEnv({}, async (mock, fetchCalls) => {
+    await saveSettings({
+      alertOnQueue: false,
+      ntfyTopic: 'secret-ffxiv-topic',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/12345/token',
+    });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+    const queueUrl = 'https://scfta.queue-it.net/?c=scfta&e=ffxiv';
+    mock.setTabUrl(tabId, queueUrl);
+
+    await handleTabUpdated(tabId, { url: queueUrl }, mock.tabs.get(tabId));
+    assert.equal((await getState()).status, STATES.IN_QUEUE);
+    assert.equal(mock.notifications.length, 0);
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(mock.offscreenOpen, false);
+  });
+
+  // Case 2: alertOnQueue: true with ntfy + Discord configured -> all three channels fire once and deduplicate.
+  await withMockEnv({}, async (mock, fetchCalls) => {
+    await saveSettings({
+      alertOnQueue: true,
+      ntfyTopic: 'secret-ffxiv-topic',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/12345/token',
+    });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+    const queueUrl = 'https://queue.scfta.org/waiting-room';
+    mock.setTabUrl(tabId, queueUrl);
+
+    await handleTabUpdated(tabId, { url: queueUrl }, mock.tabs.get(tabId));
+    assert.equal((await getState()).status, STATES.IN_QUEUE);
+    assert.equal(mock.notifications.length, 1);
+    assert.equal(mock.notifications[0].id, 'ffxiv-queue-alert');
+    assert.equal(mock.offscreenOpen, false);
+    assert.equal(fetchCalls.length, 2);
+
+    const ntfyCall = fetchCalls.find((c) => c.url === 'https://ntfy.sh/');
+    const discordCall = fetchCalls.find(
+      (c) => c.url === 'https://discord.com/api/webhooks/12345/token'
+    );
+    assert.ok(ntfyCall);
+    assert.ok(discordCall);
+
+    const ntfyBody = JSON.parse(ntfyCall.init.body);
+    assert.equal(ntfyBody.topic, 'secret-ffxiv-topic');
+    assert.equal(ntfyBody.title, 'FFXIV Watcher — Queue-it Active');
+    assert.equal(ntfyBody.priority, 4);
+    assert.deepEqual(ntfyBody.tags, ['hourglass_flowing_sand', 'ticket']);
+    assert.equal(ntfyBody.click, TARGET_URL);
+    assert.match(ntfyBody.message, /Queue-it waiting room active/);
+
+    const discordEmbed = JSON.parse(discordCall.init.body).embeds[0];
+    assert.equal(discordEmbed.title, 'FFXIV Watcher — Queue-it Active');
+    assert.equal(discordEmbed.color, 0xca8a04);
+    assert.match(discordEmbed.description, /Queue-it waiting room active/);
+    assert.match(discordEmbed.description, /Open SCFTA Seat Page/);
+    assert.match(discordEmbed.footer.text, /Keep the watched browser tab open/);
+
+    // Subsequent tab update while already in queue must not resend ntfy/Discord or desktop alerts.
+    await handleTabUpdated(tabId, { status: 'complete' }, mock.tabs.get(tabId));
+    assert.equal(mock.notifications.length, 1);
+    assert.equal(fetchCalls.length, 2);
+  });
+});
+
 test('handshake after exiting Queue-it (no pendingCheckId) starts a fresh inspection cycle', async () => {
   await withMockEnv({}, async (mock) => {
     const checking = await startWatching();

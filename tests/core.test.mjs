@@ -218,14 +218,17 @@ test('normalizeSettings clamps numeric inputs and sanitizes URLs safely', () => 
   assert.equal(normalized.settleSeconds, 10);
   assert.equal(normalized.discordWebhookUrl, '');
   assert.equal(normalized.ntfyTopic, 'my-topic-123');
+  assert.equal(normalized.alertOnQueue, false);
 
   const validDiscord = normalizeSettings({
     discordWebhookUrl: 'https://discord.com/api/webhooks/12345/abcdef',
+    alertOnQueue: true,
   });
   assert.equal(
     validDiscord.discordWebhookUrl,
     'https://discord.com/api/webhooks/12345/abcdef'
   );
+  assert.equal(validDiscord.alertOnQueue, true);
 });
 
 test('normalizeSettings extracts bare ntfy topic from pasted ntfy.sh URLs', () => {
