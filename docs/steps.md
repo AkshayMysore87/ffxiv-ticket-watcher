@@ -18,6 +18,12 @@
 - [x] **Seat Availability Details in Alerts**: Implemented Option 1 per-section inventory enrichment — only after `AVAILABLE` is confirmed, `detector.js` reads SCFTA's same-origin `/api/sectionAvailability`, `/api/pricing`, and `/api/settings` JSON (with automatic DOM fallback), and `classifier.js` + `notifier.js` format open sections, exact seat counts, per-section all-in price ranges, seat-type breakdowns (`standard`, `accessible`, `obstructed`, `listening-only`, `standing`, `VIP`), GA status, and other open dates across desktop notifications, `ntfy.sh`, and structured Discord embed fields — verified against 30 live SCFTA events and 56/56 offline tests via `node --test`.
 - [x] **Extension Versioning, Update Notifications & Changelog (`v1.1.0`)**: Adopted SemVer (`manifest.json` bumped to `1.1.0`), implemented Approach B (`updates.json` on GitHub Raw + GitHub Releases `.zip`) via `src/shared/version.js` and `src/background/updater.js` (12-hour `chrome.alarms` check, opt-out toggle, manual check button, dismissible popup banner, header version pill, and one-time post-update changelog notice — with zero extra `host_permissions`), added Keep a Changelog `CHANGELOG.md` and zero-dependency `scripts/package-release.mjs` ZIP bundler, and verified 70/70 offline tests via `node --test`.
 - [x] **Remote Queue-it Alerts (`ntfy.sh` / Discord)**: Updated `alertOnQueue` via `dispatchQueueAlert()` to forward `IN_QUEUE` notifications to `ntfy.sh` (high priority, hourglass/ticket tags) and Discord (gold embed + reminder footer) alongside desktop notifications whenever configured, deduplicated across repeated Queue-it tab events.
+- [x] **Mobile & Managed Work Laptop Workarounds**: Mobile browsers can't run the MV3 extension reliably, so phones act as alert receivers only (`ntfy.sh` app). On the managed work PC (extensions blocked by org policy), the watcher runs inside a VirtualBox 7.2.22 **Xubuntu 26.04.1 minimal** VM (`vm_linus`: 2 CPUs, 3 GB RAM, 25 GB disk, VMSVGA 128 MB) with Guest Additions, Google Chrome, and the extension loaded unpacked from a `git clone`. Notes from setup (2026-12-11):
+  - VirtualBox runs in Hyper-V "Snail execution mode" because of host VBS/Credential Guard — slow but functional; do not disable those security features.
+  - Corporate network: `ntfy.sh` reachable (`HTTP/2 200`); `seatme.scfta.org` reachable (302 → `scfta.queue-it.net`, handled as normal); **Discord blocked** by TLS inspection (`unable to get local issuer certificate`) — leave the Discord webhook blank in the VM and do not install the corporate root CA.
+  - Keep-alive: disable Xubuntu sleep/screen lock, set Windows host sleep to Never, and keep the VM **running** (minimize the window, or use **Detachable/Headless Start** → *Continue running in the background*). **Save the machine state** pauses the VM and stops watching — use it only when intentionally stopping. Disconnect (don't sign out of) Remote Desktop sessions to the host.
+  - Live check: the VM watcher detected `AVAILABLE` on `33058` (accessible-only seats), confirming end-to-end detection (see **Ignore Accessible-Only Availability** below).
+  - Future option: a headless Node poller against SCFTA's JSON APIs (Raspberry Pi / Cloudflare Worker) for redundancy without a browser.
 
 
 ## Next Steps (Immediate Verification & Rollout)
@@ -27,7 +33,7 @@
   - Optional small code cleanups from audit: normalize `/single?id=<N>` → `/single/<N>` in `sanitizeTargetUrl()`, tighten `isTargetSeatUrl()` to exact pathname equality.
   
 - [ ] **Test Edge-Case Variances**: Test against different variances shown in the conversation 'laywer by laer code explanation'.
-- [ ] **Mobile & Managed Work Laptop Workarounds**: Think of workarounds for mobile and for a work laptop where browser extensions are managed by an organization.
+- [ ] **Ignore Accessible-Only Availability**: On 2026-12-11 the VM watcher flagged `33058` as `AVAILABLE` for 14 seats that were all `accessible only` (Orchestra 8 @ `$112.10`, Orchestra Terrace 6 @ `$64.90`), which paused reloads so standard-seat drops were no longer monitored. Add an opt-in setting to keep reloading (with an optional low-priority `ntfy.sh` note) when every open seat is accessible-only, and alert fully only when standard seats appear.
 
 
 ## Future Enhancements (Post-MVP)
