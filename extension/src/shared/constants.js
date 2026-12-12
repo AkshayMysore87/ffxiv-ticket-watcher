@@ -15,6 +15,7 @@ export const STATES = Object.freeze({
   PAUSED: 'PAUSED',                   // Monitoring is disabled by the user
   CHECKING: 'CHECKING',               // Reloading the seat page and waiting for DOM inspection
   SOLD_OUT: 'SOLD_OUT',               // Event page loaded and still reports no tickets
+  ACCESSIBLE_ONLY: 'ACCESSIBLE_ONLY', // Only accessible/ADA seats open; continuing to poll for standard seats
   AVAILABLE: 'AVAILABLE',             // Sold-out text gone AND positive seat/buy UI detected
   CHANGED_UNKNOWN: 'CHANGED_UNKNOWN', // Sold-out text gone, but no recognized seat/buy UI found
   IN_QUEUE: 'IN_QUEUE',               // Queue-it waiting room active; reloads paused to keep spot
@@ -113,6 +114,7 @@ export const DEFAULT_STATE = Object.freeze({
   alarmMode: null,            // 'available' | 'changed' | null
   lastAvailabilitySummary: null, // Formatted section/price/seat hint from latest AVAILABLE alert
   lastAvailabilityDetails: null, // Structured per-section breakdown rendered in the popup dashboard
+  lastAccessibleOnlyNotifiedSignature: null, // Dedup key for optional low-priority ntfy.sh accessible-only notes
   pendingCheckId: null,       // Matches an in-flight check to its detector response
   pendingCheckStartedAt: null,
   history: [],                // Most-recent-first log of check outcomes

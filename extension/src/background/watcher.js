@@ -13,12 +13,19 @@
  *      `CHANGED_UNKNOWN`).
  */
 import { ALARMS, STATES } from '../shared/constants.js';
-import { classifyPageSnapshot, isQueueUrl, isTargetSeatUrl } from '../shared/classifier.js';
+import {
+  buildAvailabilitySignature,
+  classifyPageSnapshot,
+  isAccessibleOnlyAvailability,
+  isQueueUrl,
+  isTargetSeatUrl,
+} from '../shared/classifier.js';
 import { computeNextDelayMs, computeWatchdogMinutes } from '../shared/scheduler.js';
 import { appendHistory, getSettings, getState, updateState } from '../shared/storage.js';
 import {
   dispatchAlert,
   dispatchQueueAlert,
+  sendAccessibleOnlyNote,
   showDesktopNotification,
   stopAlarmAudio,
   updateBadge,
@@ -143,6 +150,7 @@ export async function pauseWatching() {
     alarmMode: null,
     lastAvailabilitySummary: null,
     lastAvailabilityDetails: null,
+    lastAccessibleOnlyNotifiedSignature: null,
   });
   await updateBadge(state.status, false);
   return state;
@@ -160,6 +168,7 @@ export async function startWatching() {
     alarmMode: null,
     lastAvailabilitySummary: null,
     lastAvailabilityDetails: null,
+    lastAccessibleOnlyNotifiedSignature: null,
     consecutiveErrors: 0,
   });
   return runCheck();
@@ -251,14 +260,22 @@ async function applyClassification(classification, url, settings, state) {
   const now = Date.now();
   const checkCount = (state.checkCount || 0) + 1;
 
+  // Keep polling whenever authoritative SCFTA API data confirms every open seat is accessible-only.
+  const isAccessibleOnlyIgnored =
+    classification.state === STATES.AVAILABLE &&
+    isAccessibleOnlyAvailability(classification.availabilityDetails);
+  const effectiveState = isAccessibleOnlyIgnored ? STATES.ACCESSIBLE_ONLY : classification.state;
+
   const historyEntry = {
     at: now,
-    state: classification.state,
-    summary: classification.summary,
+    state: effectiveState,
+    summary: isAccessibleOnlyIgnored
+      ? `Accessible-only: ${classification.summary}`
+      : classification.summary,
     url,
   };
   if (
-    classification.state === STATES.AVAILABLE &&
+    (effectiveState === STATES.AVAILABLE || effectiveState === STATES.ACCESSIBLE_ONLY) &&
     classification.availabilityDetails?.sectionBreakdown?.length > 0
   ) {
     const d = classification.availabilityDetails;
@@ -291,8 +308,42 @@ async function applyClassification(classification, url, settings, state) {
       pendingCheckId: null,
       pendingCheckStartedAt: null,
       lastAvailabilityDetails: null,
+      lastAccessibleOnlyNotifiedSignature: null,
     });
     await updateBadge(STATES.SOLD_OUT, false);
+    return updated;
+  }
+
+  // Accessible-only seats: keep polling for standard seats and send a deduplicated low-priority ntfy note if configured.
+  if (isAccessibleOnlyIgnored) {
+    const nextCheckAt = await scheduleNextCheck(settings, 0);
+    const signature = buildAvailabilitySignature(classification.availabilityDetails);
+    let notifiedSignature = state.lastAccessibleOnlyNotifiedSignature || null;
+
+    if (settings.ntfyTopic && signature && signature !== notifiedSignature) {
+      const noteRes = await sendAccessibleOnlyNote({
+        settings,
+        targetUrl: settings.targetUrl,
+        availabilityDetails: classification.availabilityDetails,
+      });
+      if (noteRes?.ok) {
+        notifiedSignature = signature;
+      }
+    }
+
+    const updated = await updateState({
+      status: STATES.ACCESSIBLE_ONLY,
+      statusMessage: 'Accessible-only seats open — continuing to watch for standard seats.',
+      checkCount,
+      consecutiveErrors: 0,
+      lastCheckedAt: now,
+      nextCheckAt,
+      pendingCheckId: null,
+      pendingCheckStartedAt: null,
+      lastAvailabilityDetails: classification.availabilityDetails,
+      lastAccessibleOnlyNotifiedSignature: notifiedSignature,
+    });
+    await updateBadge(STATES.ACCESSIBLE_ONLY, false);
     return updated;
   }
 
@@ -385,6 +436,7 @@ async function triggerTicketAlarm(
     alarmMode: mode,
     lastAvailabilitySummary: availabilityDetails?.summary || null,
     lastAvailabilityDetails: isAvailable && availabilityDetails ? availabilityDetails : null,
+    lastAccessibleOnlyNotifiedSignature: null,
   });
   await updateBadge(status, true);
 

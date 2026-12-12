@@ -360,6 +360,65 @@ export function parseScftaPerformanceInventory({
   };
 }
 
+/**
+ * Returns true ONLY when authoritative SCFTA API inventory data proves every
+ * currently available seat belongs to an accessible/ADA zone (zero standard,
+ * obstructed, listening-only, standing, or VIP seats). Fails open (returns false)
+ * on DOM fallback or incomplete/unpriced metadata so standard drops are never missed.
+ */
+export function isAccessibleOnlyAvailability(availabilityDetails) {
+  if (!availabilityDetails || availabilityDetails.source !== 'scfta-api') {
+    return false;
+  }
+  const breakdown = availabilityDetails.sectionBreakdown;
+  if (!Array.isArray(breakdown) || breakdown.length === 0) {
+    return false;
+  }
+
+  let totalSeats = 0;
+  let accessibleSeats = 0;
+  for (const sec of breakdown) {
+    const seats = Number(sec?.availableSeats) || 0;
+    if (seats <= 0) continue;
+    totalSeats += seats;
+
+    const types = sec?.seatTypes;
+    if (!types || typeof types !== 'object') return false;
+
+    const acc = Number(types.accessible) || 0;
+    const other =
+      (Number(types.standard) || 0) +
+      (Number(types.obstructed) || 0) +
+      (Number(types.listeningOnly) || 0) +
+      (Number(types.standing) || 0) +
+      (Number(types.vip) || 0);
+
+    // Fail open if any non-accessible seat exists or if seat types were unattributed (e.g. empty pricing[]).
+    if (other > 0 || acc !== seats) {
+      return false;
+    }
+    accessibleSeats += acc;
+  }
+
+  return totalSeats > 0 && accessibleSeats === totalSeats;
+}
+
+/**
+ * Builds a deterministic fingerprint of per-section availability so repeated polls
+ * showing identical accessible-only inventory do not resend low-priority notes.
+ */
+export function buildAvailabilitySignature(availabilityDetails) {
+  const breakdown = availabilityDetails?.sectionBreakdown;
+  if (!Array.isArray(breakdown) || breakdown.length === 0) return '';
+  return breakdown
+    .map(
+      (sec) =>
+        `${sec.name}:${Number(sec.availableSeats) || 0}:${sec.priceRange || ''}:${sec.seatTypesLabel || ''}`
+    )
+    .sort()
+    .join('|');
+}
+
 /** Formats a single sectionBreakdown item as e.g. `Orchestra: 420 ($104.01–$139; 418 standard, 2 accessible)`. */
 function formatSectionItem(section) {
   const meta = [];
@@ -618,6 +677,37 @@ export function formatAvailabilityDetails(details) {
 }
 
 /**
+ * Returns true only when SCFTA's same-origin inventory API confirms purchasable
+ * open inventory (at least one pricing zone with `availableCount > 0`, and not
+ * explicitly flagged `hasAvailability: false` for this performance).
+ *
+ * Used as a fallback positive signal when the event page rendered without sold-out
+ * copy but the 3D seat map could not mount (e.g. a minimized 0x0 browser window),
+ * while avoiding false positives on pre-on-sale staged inventory where `pricing` is empty.
+ */
+function hasConfirmedApiAvailability(apiData) {
+  if (!apiData || !Array.isArray(apiData.pricing) || apiData.pricing.length === 0) {
+    return false;
+  }
+  const hasOpenPricedZone = apiData.pricing.some((zone) => Number(zone?.availableCount) > 0);
+  if (!hasOpenPricedZone) {
+    return false;
+  }
+
+  const currentPerfId =
+    apiData.settings?.performance?.id ?? apiData.settings?.performance?.performanceId ?? null;
+  if (currentPerfId !== null && Array.isArray(apiData.settings?.additionalPerformances)) {
+    const selfEntry = apiData.settings.additionalPerformances.find(
+      (p) => p && String(p.performanceId) === String(currentPerfId)
+    );
+    if (selfEntry && selfEntry.hasAvailability === false) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Returns true if at least two distinct SCFTA seat-map legend terms appear in the page text.
  */
 export function hasSeatMapLegend(bodyText) {
@@ -723,17 +813,30 @@ export function classifyPageSnapshot(snapshot = {}) {
     if (hasSeatMapLegend(bodyText)) {
       signalSet.add('seat map legend');
     }
+
+    // Fallback when DOM seat controls never initialized (e.g., minimized 0x0 window):
+    // trust verified SCFTA API inventory so ACCESSIBLE_ONLY and AVAILABLE still classify accurately.
+    let apiDetails = null;
+    if (signalSet.size === 0 && hasConfirmedApiAvailability(rawAvailability?.apiData)) {
+      apiDetails = parseScftaPerformanceInventory(rawAvailability.apiData);
+      if (apiDetails) {
+        signalSet.add('SCFTA inventory API');
+      }
+    }
+
     const cleanSignals = Array.from(signalSet);
 
     if (cleanSignals.length > 0) {
-      const availabilityDetails = extractAvailabilityDetails({
-        bodyText,
-        domHints: rawAvailability?.domHints,
-        availableSeatElements: rawAvailability?.availableSeatElements,
-        availableSectionElements: rawAvailability?.availableSectionElements,
-        totalSectionElements: rawAvailability?.totalSectionElements,
-        apiData: rawAvailability?.apiData || null,
-      });
+      const availabilityDetails =
+        apiDetails ||
+        extractAvailabilityDetails({
+          bodyText,
+          domHints: rawAvailability?.domHints,
+          availableSeatElements: rawAvailability?.availableSeatElements,
+          availableSectionElements: rawAvailability?.availableSectionElements,
+          totalSectionElements: rawAvailability?.totalSectionElements,
+          apiData: rawAvailability?.apiData || null,
+        });
       const hasRichBreakdown =
         Array.isArray(availabilityDetails?.sectionBreakdown) &&
         availabilityDetails.sectionBreakdown.length > 0;

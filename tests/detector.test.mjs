@@ -918,3 +918,191 @@ test('Option 1 fails open to DOM hints if SCFTA same-origin inventory fetch erro
   assert.equal(classified.availabilityDetails.source, 'dom');
   assert.equal(classified.availabilityDetails.priceRange, '$49–$199');
 });
+
+test('minimized 0x0 window regression: deadline API fallback classifies accessible-only seats as ACCESSIBLE_ONLY instead of CHANGED_UNKNOWN', async () => {
+  const chromeMock = createChromeMock();
+  const scftaApiRequests = [];
+  chromeMock.install();
+
+  try {
+    await saveSettings({ targetUrl: TARGET_URL, settleSeconds: 10, alertOnChangedUnknown: true });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    // Exact DOM observed in a minimized 0x0 Chrome window: no canvas/SVG/D2M, only role="tab" CTA and "Loading seat map...".
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nChoose Best Available\nFilters\n$64.9\n$164.9\nLoading seat map...`,
+      elements: [
+        new FakeElement('button', {
+          attributes: { role: 'tab', type: 'button' },
+          innerText: 'Choose Best Available',
+          rect: { width: 64, height: 64 },
+        }),
+      ],
+      fetchImpl: async (url) => {
+        scftaApiRequests.push(url);
+        if (url.includes('/api/sectionAvailability/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                sectionGroupId: '1',
+                sectionGroupName: 'Orchestra',
+                totalAvailableSeats: 8,
+                sectionSeatSummaries: [{ sectionId: 26, zoneId: 11303, availableCount: 8 }],
+              },
+              {
+                sectionGroupId: '2',
+                sectionGroupName: 'Orchestra Terrace',
+                totalAvailableSeats: 4,
+                sectionSeatSummaries: [{ sectionId: 35, zoneId: 11304, availableCount: 4 }],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/pricing/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                zoneId: 11303,
+                availableCount: 8,
+                zoneDescription: 'Obstructed Accessible Orch',
+                isAccessible: true,
+                prices: [{ isPromo: false, price: 95, feeAmount: 17.1, priceDescription: 'Standard' }],
+              },
+              {
+                zoneId: 11304,
+                availableCount: 4,
+                zoneDescription: 'Obstructed Accessible OrchTerr',
+                isAccessible: true,
+                prices: [{ isPromo: false, price: 55, feeAmount: 9.9, priceDescription: 'Standard' }],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/settings/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => ({
+              performance: { id: 33058, bestSeatMap: { isGA: false }, facility: { description: 'Segerstrom Hall' } },
+              facilitySettings: { accessibleZones: [11303, 11304] },
+              additionalPerformances: [{ performanceId: 33058, hasAvailability: true }],
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(10_000);
+
+    assert.equal(scftaApiRequests.length, 3);
+    const state = await getState();
+    assert.equal(state.status, STATES.ACCESSIBLE_ONLY);
+    assert.equal(state.alarmActive, false);
+    assert.equal(chromeMock.badge.text, 'ADA');
+    assert.equal(chromeMock.offscreenOpen, false);
+    assert.equal(chromeMock.notifications.length, 0);
+    assert.equal(chromeMock.alarms.has(ALARMS.NEXT_CHECK), true);
+  } finally {
+    chromeMock.restore();
+  }
+});
+
+test('minimized 0x0 window regression: deadline API fallback fires full AVAILABLE alarm & auto-focuses when standard seats drop', async () => {
+  const chromeMock = createChromeMock();
+  const originalFetch = globalThis.fetch;
+  chromeMock.install();
+  globalThis.fetch = async () => ({ ok: true, status: 200 });
+
+  try {
+    await saveSettings({ targetUrl: TARGET_URL, settleSeconds: 10, autoFocusOnAlert: true });
+    const checking = await startWatching();
+    const tabId = checking.watchedTabId;
+
+    const detector = createDetectorEnv({
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: `${EVENT_HEADER}\nChoose Best Available\nLoading seat map...`,
+      elements: [],
+      fetchImpl: async (url) => {
+        if (url.includes('/api/sectionAvailability/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                sectionGroupId: '1',
+                sectionGroupName: 'Orchestra',
+                totalAvailableSeats: 2,
+                sectionSeatSummaries: [{ sectionId: 21, zoneId: 11277, availableCount: 2 }],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/pricing/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => [
+              {
+                zoneId: 11277,
+                availableCount: 2,
+                zoneDescription: 'Orchestra',
+                isAccessible: false,
+                prices: [{ isPromo: false, price: 140, feeAmount: 25.2, priceDescription: 'Standard' }],
+              },
+            ],
+          };
+        }
+        if (url.includes('/api/settings/performance/33058')) {
+          return {
+            ok: true,
+            json: async () => ({
+              performance: { id: 33058, bestSeatMap: { isGA: false }, facility: { description: 'Segerstrom Hall' } },
+              facilitySettings: { accessibleZones: [11303, 11304] },
+              additionalPerformances: [{ performanceId: 33058, hasAvailability: true }],
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+      onSendMessage: async (message) => {
+        if (message.type === MSG.DETECTOR_HANDSHAKE) {
+          return handleDetectorHandshake(tabId, message.url);
+        }
+        if (message.type === MSG.DETECTOR_RESULT) {
+          await handleDetectorResult(tabId, message.payload);
+          return { ok: true };
+        }
+        return { ok: true };
+      },
+    });
+
+    await detector.load();
+    await detector.advanceTime(10_000);
+
+    const state = await getState();
+    assert.equal(state.status, STATES.AVAILABLE);
+    assert.equal(state.alarmActive, true);
+    assert.equal(chromeMock.badge.text, 'GO!');
+    assert.equal(chromeMock.tabs.get(tabId).active, true);
+    assert.equal(chromeMock.alarms.has(ALARMS.RENOTIFY), true);
+    assert.match(chromeMock.notifications[0].options.message, /• Orchestra: 2 \(\$165\.20; standard\)/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    chromeMock.restore();
+  }
+});

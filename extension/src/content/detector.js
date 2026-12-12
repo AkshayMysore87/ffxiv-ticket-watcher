@@ -288,8 +288,10 @@
   }
 
   /**
-   * Reads SCFTA's same-origin performance inventory endpoints ONLY after positive
-   * availability UI has been confirmed. Fails open to `null` so alerts are never blocked.
+   * Reads SCFTA's same-origin performance inventory endpoints after positive
+   * availability UI is confirmed, or as a deadline fallback when the event title
+   * rendered without sold-out copy (e.g. a minimized 0×0 window where the 3D seat
+   * map cannot initialize). Fails open to `null` so alerts are never blocked.
    */
   async function fetchScftaInventory() {
     if (typeof fetch !== 'function') return null;
@@ -447,7 +449,11 @@
       }
 
       if (Date.now() >= deadlineMs) {
-        finish(true);
+        // When the event rendered without sold-out copy but DOM seat controls never
+        // initialized (e.g. a minimized 0x0 window stuck on "Loading seat map..."),
+        // fall back to SCFTA's same-origin inventory API so classifier.js can still
+        // distinguish ACCESSIBLE_ONLY and AVAILABLE from true CHANGED_UNKNOWN pages.
+        finish(true, { shouldFetchInventory: hasTitle && !hasSoldOut });
       }
     }
 

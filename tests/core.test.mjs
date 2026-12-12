@@ -7,8 +7,10 @@ import assert from 'node:assert/strict';
 
 import { STATES } from '../extension/src/shared/constants.js';
 import {
+  buildAvailabilitySignature,
   classifyPageSnapshot,
   extractAvailabilityDetails,
+  isAccessibleOnlyAvailability,
   isQueueUrl,
   isTargetSeatUrl,
   parseScftaPerformanceInventory,
@@ -563,4 +565,263 @@ test('parseScftaPerformanceInventory handles GA pricing-only and free-event resp
   assert.equal(unpriced.priceRange, null);
   assert.equal(unpriced.sectionBreakdown[0].seatTypesLabel, '');
   assert.equal(unpriced.multilineSummary, '318 seats available across 1 section\n• Orchestra: 318');
+});
+
+test('isAccessibleOnlyAvailability returns true only for verified accessible-only API inventory and fails open otherwise', () => {
+  const accessibleOnly = parseScftaPerformanceInventory({
+    sectionAvailability: [
+      {
+        sectionGroupId: '1',
+        sectionGroupName: 'Orchestra',
+        totalAvailableSeats: 8,
+        sectionSeatSummaries: [{ sectionId: 26, zoneId: 11303, availableCount: 8 }],
+      },
+      {
+        sectionGroupId: '2',
+        sectionGroupName: 'Orchestra Terrace',
+        totalAvailableSeats: 4,
+        sectionSeatSummaries: [{ sectionId: 35, zoneId: 11304, availableCount: 4 }],
+      },
+    ],
+    pricing: [
+      {
+        zoneId: 11303,
+        availableCount: 8,
+        zoneDescription: 'Obstructed Accessible Orch',
+        isAccessible: true,
+        prices: [{ isPromo: false, price: 95, feeAmount: 17.1, priceDescription: 'Standard' }],
+      },
+      {
+        zoneId: 11304,
+        availableCount: 4,
+        zoneDescription: 'Obstructed Accessible OrchTerr',
+        isAccessible: true,
+        prices: [{ isPromo: false, price: 55, feeAmount: 9.9, priceDescription: 'Standard' }],
+      },
+    ],
+    settings: {
+      performance: { id: 33058, bestSeatMap: { isGA: false }, facility: { description: 'Segerstrom Hall' } },
+      facilitySettings: { accessibleZones: [11288, 11289, 11290, 11303, 11304] },
+      additionalPerformances: [],
+    },
+  });
+  assert.equal(isAccessibleOnlyAvailability(accessibleOnly), true);
+
+  // Adding even 1 standard seat flips isAccessibleOnlyAvailability to false.
+  const mixedStandard = parseScftaPerformanceInventory({
+    sectionAvailability: [
+      {
+        sectionGroupId: '1',
+        sectionGroupName: 'Orchestra',
+        totalAvailableSeats: 9,
+        sectionSeatSummaries: [
+          { sectionId: 26, zoneId: 11303, availableCount: 8 },
+          { sectionId: 21, zoneId: 11277, availableCount: 1 },
+        ],
+      },
+    ],
+    pricing: [
+      {
+        zoneId: 11303,
+        availableCount: 8,
+        zoneDescription: 'Obstructed Accessible Orch',
+        isAccessible: true,
+        prices: [{ isPromo: false, price: 95, feeAmount: 17.1, priceDescription: 'Standard' }],
+      },
+      {
+        zoneId: 11277,
+        availableCount: 1,
+        zoneDescription: 'Orchestra',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 140, feeAmount: 25.2, priceDescription: 'Standard' }],
+      },
+    ],
+  });
+  assert.equal(isAccessibleOnlyAvailability(mixedStandard), false);
+
+  // Non-accessible obstructed seat is NOT ignored.
+  const obstructedNonAccessible = parseScftaPerformanceInventory({
+    sectionAvailability: [
+      {
+        sectionGroupId: '4',
+        sectionGroupName: 'Balcony',
+        totalAvailableSeats: 2,
+        sectionSeatSummaries: [{ sectionId: 40, zoneId: 11301, availableCount: 2 }],
+      },
+    ],
+    pricing: [
+      {
+        zoneId: 11301,
+        availableCount: 2,
+        zoneDescription: 'Obstructed View Balcony',
+        isAccessible: false,
+        prices: [{ isPromo: false, price: 55, feeAmount: 9.9, priceDescription: 'Standard' }],
+      },
+    ],
+  });
+  assert.equal(isAccessibleOnlyAvailability(obstructedNonAccessible), false);
+
+  // Fail open on DOM fallback and unpriced/unattributed API responses.
+  const domFallback = extractAvailabilityDetails({
+    bodyText: 'Orchestra $112.10 · 8 seats available',
+  });
+  assert.equal(isAccessibleOnlyAvailability(domFallback), false);
+
+  const unpricedApi = parseScftaPerformanceInventory({
+    sectionAvailability: [
+      {
+        sectionGroupId: '1',
+        sectionGroupName: 'Orchestra',
+        totalAvailableSeats: 8,
+        sectionSeatSummaries: [{ sectionId: 26, zoneId: 11303, availableCount: 8 }],
+      },
+    ],
+    pricing: [],
+  });
+  assert.equal(isAccessibleOnlyAvailability(unpricedApi), false);
+  assert.equal(isAccessibleOnlyAvailability(null), false);
+
+  // Signature is stable across section ordering and changes when counts change.
+  const sigA = buildAvailabilitySignature(accessibleOnly);
+  const sigReordered = buildAvailabilitySignature({
+    sectionBreakdown: [...accessibleOnly.sectionBreakdown].reverse(),
+  });
+  assert.equal(sigA, sigReordered);
+  assert.notEqual(
+    sigA,
+    buildAvailabilitySignature({
+      sectionBreakdown: [
+        { ...accessibleOnly.sectionBreakdown[0], availableSeats: 6 },
+        accessibleOnly.sectionBreakdown[1],
+      ],
+    })
+  );
+});
+
+test('classifyPageSnapshot uses confirmed SCFTA API inventory as fallback when DOM seat map is missing (minimized 0x0 window)', () => {
+  const minimizedBody = [
+    'FINAL FANTASY XIV ORCHESTRA CONCERT 2027 -Eorzean Symphony-',
+    'Jul 10, 2027 7:30PM',
+    'Choose Best Available',
+    'Loading seat map...',
+  ].join('\n');
+
+  // 1. Live open priced zones (e.g. 12 accessible seats on 33058) -> AVAILABLE with scfta-api details
+  //    so watcher.js can classify ACCESSIBLE_ONLY or fire AVAILABLE without false CHANGED_UNKNOWN.
+  const confirmed = classifyPageSnapshot({
+    url: 'https://seatme.scfta.org/single/33058',
+    title: 'Segerstrom Center for the Arts',
+    bodyText: minimizedBody,
+    positiveSignals: [],
+    timedOut: true,
+    availabilityDetails: {
+      apiData: {
+        sectionAvailability: [
+          {
+            sectionGroupId: '1',
+            sectionGroupName: 'Orchestra',
+            totalAvailableSeats: 8,
+            sectionSeatSummaries: [{ sectionId: 26, zoneId: 11303, availableCount: 8 }],
+          },
+          {
+            sectionGroupId: '2',
+            sectionGroupName: 'Orchestra Terrace',
+            totalAvailableSeats: 4,
+            sectionSeatSummaries: [{ sectionId: 35, zoneId: 11304, availableCount: 4 }],
+          },
+        ],
+        pricing: [
+          {
+            zoneId: 11303,
+            availableCount: 8,
+            zoneDescription: 'Obstructed Accessible Orch',
+            isAccessible: true,
+            prices: [{ isPromo: false, price: 95, feeAmount: 17.1, priceDescription: 'Standard' }],
+          },
+          {
+            zoneId: 11304,
+            availableCount: 4,
+            zoneDescription: 'Obstructed Accessible OrchTerr',
+            isAccessible: true,
+            prices: [{ isPromo: false, price: 55, feeAmount: 9.9, priceDescription: 'Standard' }],
+          },
+        ],
+        settings: {
+          performance: { id: 33058, bestSeatMap: { isGA: false }, facility: { description: 'Segerstrom Hall' } },
+          facilitySettings: { accessibleZones: [11303, 11304] },
+          additionalPerformances: [{ performanceId: 33058, hasAvailability: true }],
+        },
+      },
+    },
+  });
+  assert.equal(confirmed.state, STATES.AVAILABLE);
+  assert.deepEqual(confirmed.positiveSignals, ['SCFTA inventory API']);
+  assert.equal(confirmed.availabilityDetails.source, 'scfta-api');
+  assert.equal(confirmed.availabilityDetails.seatCount, 12);
+  assert.equal(isAccessibleOnlyAvailability(confirmed.availabilityDetails), true);
+
+  // 2. Pre-on-sale staged inventory (sectionAvailability > 0 but empty pricing[] & hasAvailability: false, like 33122)
+  //    must NOT falsely promote to AVAILABLE when DOM signals are missing.
+  const preOnSaleStaged = classifyPageSnapshot({
+    url: 'https://seatme.scfta.org/single/33122',
+    title: 'Segerstrom Center for the Arts',
+    bodyText: minimizedBody,
+    positiveSignals: [],
+    timedOut: true,
+    availabilityDetails: {
+      apiData: {
+        sectionAvailability: [
+          {
+            sectionGroupId: '1',
+            sectionGroupName: 'Orchestra',
+            totalAvailableSeats: 1267,
+            sectionSeatSummaries: [{ sectionId: 21, zoneId: 11277, availableCount: 1267 }],
+          },
+        ],
+        pricing: [],
+        settings: {
+          performance: { id: 33122, bestSeatMap: { isGA: false }, facility: { description: 'Segerstrom Hall' } },
+          facilitySettings: { accessibleZones: [] },
+          additionalPerformances: [{ performanceId: 33122, hasAvailability: false }],
+        },
+      },
+    },
+  });
+  assert.equal(preOnSaleStaged.state, STATES.CHANGED_UNKNOWN);
+
+  // 3. Explicit hasAvailability: false for the current performance also stays CHANGED_UNKNOWN.
+  const explicitlyUnavailable = classifyPageSnapshot({
+    url: 'https://seatme.scfta.org/single/33122',
+    title: 'Segerstrom Center for the Arts',
+    bodyText: minimizedBody,
+    positiveSignals: [],
+    timedOut: true,
+    availabilityDetails: {
+      apiData: {
+        sectionAvailability: [
+          {
+            sectionGroupId: '1',
+            sectionGroupName: 'Orchestra',
+            totalAvailableSeats: 10,
+            sectionSeatSummaries: [{ sectionId: 21, zoneId: 11277, availableCount: 10 }],
+          },
+        ],
+        pricing: [
+          {
+            zoneId: 11277,
+            availableCount: 10,
+            zoneDescription: 'Orchestra',
+            isAccessible: false,
+            prices: [{ isPromo: false, price: 140, feeAmount: 25.2, priceDescription: 'Standard' }],
+          },
+        ],
+        settings: {
+          performance: { id: 33122, bestSeatMap: { isGA: false }, facility: { description: 'Segerstrom Hall' } },
+          facilitySettings: { accessibleZones: [] },
+          additionalPerformances: [{ performanceId: 33122, hasAvailability: false }],
+        },
+      },
+    },
+  });
+  assert.equal(explicitlyUnavailable.state, STATES.CHANGED_UNKNOWN);
 });

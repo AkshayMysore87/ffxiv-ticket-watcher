@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-12
+
+### Added
+- **Built-in accessible-only detection (`ACCESSIBLE_ONLY`)**: When SCFTA's inventory API confirms that every open seat is in an accessible/ADA zone, the watcher shows an `ADA` toolbar badge and per-section popup breakdown while continuing jittered polling for standard seats instead of triggering a full alarm.
+- **Deduplicated low-priority `ntfy.sh` notes**: When an `ntfy.sh` topic is configured, accessible-only drops send a single low-priority (`priority: 2`) note per distinct seat breakdown, while firing full multi-channel alarms immediately as soon as any standard or other non-accessible seat opens (and failing open on DOM-only fallback).
+
+### Fixed
+- **Minimized-window seat-map fallback**: When the event page renders without sold-out copy but the 3D seat map fails to initialize (such as in a minimized `0×0` window), `detector.js` now falls back to SCFTA's same-origin inventory API at settle timeout—gated on verified priced inventory to avoid pre-on-sale false positives—so `ACCESSIBLE_ONLY` and `AVAILABLE` classify reliably instead of falling through to `CHANGED_UNKNOWN`.
+
 ## [1.2.0] - 2026-12-08
 
 ### Added
@@ -36,7 +45,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Popup Dashboard & Settings UI**: Live watcher status, countdown timer, rolling 50-check history, and sanitized Settings form stored strictly locally in `chrome.storage.local`.
 - **Offline automated test suite**: Zero-dependency Node.js test suite (`node --test`) covering `classifier.js`, `scheduler.js`, `storage.js`, `watcher.js`, and `detector.js`.
 
-[Unreleased]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/tag/v1.0.0

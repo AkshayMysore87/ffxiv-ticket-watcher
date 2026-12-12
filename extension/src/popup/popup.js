@@ -48,7 +48,7 @@ function renderStatus(state, settings) {
 
   const badge = $('status-badge');
   const key = (state.status || STATES.PAUSED).toLowerCase();
-  badge.textContent = (state.status || STATES.PAUSED).replace('_', ' ');
+  badge.textContent = (state.status || STATES.PAUSED).replace(/_/g, ' ');
   badge.className = `badge badge-${key}`;
 
   $('keep-awake-pill').classList.toggle('hidden', !(state.enabled && settings.keepAwake));
@@ -147,12 +147,14 @@ function populateAvailabilityChips(chipsEl, details, { compact = false } = {}) {
   }
 }
 
-/** Renders the structured per-section seat availability card when AVAILABLE details are present. */
+/** Renders the structured per-section seat availability card when AVAILABLE or ACCESSIBLE_ONLY details are present. */
 function renderAvailabilityPanel(state) {
   const panel = $('availability-panel');
   const chipsEl = $('availability-chips');
   const listEl = $('availability-list');
-  const details = state.status === STATES.AVAILABLE ? state.lastAvailabilityDetails : null;
+  const showDetails =
+    state.status === STATES.AVAILABLE || state.status === STATES.ACCESSIBLE_ONLY;
+  const details = showDetails ? state.lastAvailabilityDetails : null;
   const breakdown = Array.isArray(details?.sectionBreakdown) ? details.sectionBreakdown : [];
 
   if (!details || breakdown.length === 0) {
@@ -189,7 +191,7 @@ function renderHistory(history) {
 
     const tag = document.createElement('span');
     tag.className = `badge badge-${(item.state || 'paused').toLowerCase()}`;
-    tag.textContent = (item.state || '').replace('_', ' ');
+    tag.textContent = (item.state || '').replace(/_/g, ' ');
 
     const time = document.createElement('span');
     time.textContent = formatTime(item.at);

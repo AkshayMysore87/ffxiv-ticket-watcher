@@ -18,6 +18,7 @@ const BADGE_STYLES = Object.freeze({
   [STATES.PAUSED]: { text: '', color: '#475569' },
   [STATES.CHECKING]: { text: '...', color: '#0284c7' },
   [STATES.SOLD_OUT]: { text: 'OK', color: '#334155' },
+  [STATES.ACCESSIBLE_ONLY]: { text: 'ADA', color: '#0369a1' },
   [STATES.AVAILABLE]: { text: 'GO!', color: '#16a34a' },
   [STATES.CHANGED_UNKNOWN]: { text: '?!', color: '#d97706' },
   [STATES.IN_QUEUE]: { text: 'Q', color: '#ca8a04' },
@@ -257,6 +258,7 @@ export async function sendNtfyPush({
   priority = 'urgent',
   tags = null,
   availabilityDetails = null,
+  footerNote = '',
 }) {
   if (!topic) return { skipped: true };
   try {
@@ -269,6 +271,9 @@ export async function sendNtfyPush({
           ? ['rotating_light', 'musical_note']
           : ['warning'];
     const enrichedMessage = formatNotificationBody(message, availabilityDetails);
+    const messageLines = [enrichedMessage];
+    if (footerNote) messageLines.push(footerNote);
+    messageLines.push(clickUrl);
     // Publish as JSON to the ntfy root endpoint so UTF-8 titles (e.g., em dashes)
     // never violate Fetch's ISO-8859-1 HTTP header ByteString restriction.
     const res = await fetch('https://ntfy.sh/', {
@@ -277,7 +282,7 @@ export async function sendNtfyPush({
       body: JSON.stringify({
         topic,
         title,
-        message: `${enrichedMessage}\n${clickUrl}`,
+        message: messageLines.join('\n'),
         priority: numericPriority,
         tags: resolvedTags,
         click: clickUrl,
@@ -415,4 +420,21 @@ export async function dispatchQueueAlert({ title, message, settings, targetUrl }
   ]);
 
   return { desktop, ntfy, discord };
+}
+
+/**
+ * Sends a low-priority `ntfy.sh` informational note when every open seat is
+ * accessible-only while the watcher continues polling for standard seats.
+ */
+export async function sendAccessibleOnlyNote({ settings, targetUrl, availabilityDetails = null }) {
+  return sendNtfyPush({
+    topic: settings.ntfyTopic,
+    title: 'FFXIV Watcher — Accessible-Only Seats Open',
+    message: 'Only accessible seats are currently open.',
+    clickUrl: targetUrl,
+    priority: 'low',
+    tags: ['wheelchair', 'information_source'],
+    availabilityDetails,
+    footerNote: 'Still watching for standard seats (reloads continuing).',
+  });
 }

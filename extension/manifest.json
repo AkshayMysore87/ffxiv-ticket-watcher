@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "FFXIV Eorzean Symphony 2027 - Ticket Watcher",
   "short_name": "FFXIV Watcher",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Monitors the SCFTA seat page for FFXIV Eorzean Symphony 2027 and alerts reliably when tickets appear.",
   "icons": {
     "16": "icons/icon16.png",

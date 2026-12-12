@@ -729,4 +729,220 @@ test('restoreOnStartup syncs keep-awake/badge and re-arms NEXT_CHECK only when a
       assert.equal(mock.alarms.get(ALARMS.NEXT_CHECK).delayInMinutes, 7.5);
     }
   );
+
+  // Case 5: Active watching in ACCESSIBLE_ONLY -> restores ADA badge and re-arms NEXT_CHECK
+  await withMockEnv(
+    {
+      initialStorage: {
+        [STORAGE_KEYS.STATE]: {
+          enabled: true,
+          status: STATES.ACCESSIBLE_ONLY,
+          alarmActive: false,
+          consecutiveErrors: 0,
+        },
+      },
+    },
+    async (mock) => {
+      await restoreOnStartup();
+      assert.equal(mock.badge.text, 'ADA');
+      assert.equal(mock.alarms.has(ALARMS.NEXT_CHECK), true);
+    }
+  );
+});
+
+// --- Ignore accessible-only availability ---
+
+function buildAccessibleOnlySnapshot(checkId, { orchSeats = 8, terraceSeats = 6, standardSeats = 0 } = {}) {
+  const orchSummaries = [];
+  if (orchSeats > 0) orchSummaries.push({ sectionId: 26, zoneId: 11303, availableCount: orchSeats });
+  if (standardSeats > 0) orchSummaries.push({ sectionId: 21, zoneId: 11277, availableCount: standardSeats });
+
+  return {
+    checkId,
+    url: TARGET_URL,
+    title: 'FINAL FANTASY XIV - Eorzean Symphony',
+    bodyText: 'FINAL FANTASY XIV ORCHESTRA CONCERT 2027\nPlatinum Seat Wheelchair Accessible',
+    positiveSignals: ['3D seat map canvas', 'seat map legend'],
+    availabilityDetails: {
+      domHints: [],
+      apiData: {
+        sectionAvailability: [
+          {
+            sectionGroupId: '1',
+            sectionGroupName: 'Orchestra',
+            totalAvailableSeats: orchSeats + standardSeats,
+            sectionSeatSummaries: orchSummaries,
+          },
+          {
+            sectionGroupId: '2',
+            sectionGroupName: 'Orchestra Terrace',
+            totalAvailableSeats: terraceSeats,
+            sectionSeatSummaries:
+              terraceSeats > 0 ? [{ sectionId: 35, zoneId: 11304, availableCount: terraceSeats }] : [],
+          },
+        ],
+        pricing: [
+          {
+            zoneId: 11303,
+            availableCount: orchSeats,
+            zoneDescription: 'Obstructed Accessible Orch',
+            isAccessible: true,
+            prices: [{ isPromo: false, price: 95, feeAmount: 17.1, priceDescription: 'Standard' }],
+          },
+          {
+            zoneId: 11304,
+            availableCount: terraceSeats,
+            zoneDescription: 'Obstructed Accessible OrchTerr',
+            isAccessible: true,
+            prices: [{ isPromo: false, price: 55, feeAmount: 9.9, priceDescription: 'Standard' }],
+          },
+          {
+            zoneId: 11277,
+            availableCount: standardSeats,
+            zoneDescription: 'Orchestra',
+            isAccessible: false,
+            prices: [{ isPromo: false, price: 140, feeAmount: 25.2, priceDescription: 'Standard' }],
+          },
+        ],
+        settings: {
+          performance: {
+            id: 33058,
+            bestSeatMap: { isGA: false },
+            facility: { description: 'Segerstrom Hall' },
+          },
+          facilitySettings: { accessibleZones: [11288, 11289, 11290, 11303, 11304] },
+          additionalPerformances: [],
+        },
+      },
+    },
+    timedOut: false,
+  };
+}
+
+test('accessible-only availability keeps reloading by default, deduplicates low-priority ntfy notes, and alerts fully on standard seats', async () => {
+  await withMockEnv({}, async (mock, fetchCalls) => {
+    await saveSettings({
+      ntfyTopic: 'secret-ffxiv-topic',
+      discordWebhookUrl: 'https://discord.com/api/webhooks/12345/token',
+      soundEnabled: true,
+      autoFocusOnAlert: true,
+    });
+
+    // Poll #1: 14 accessible-only seats -> ACCESSIBLE_ONLY, keeps polling, sends 1 low-priority ntfy note.
+    const check1 = await startWatching();
+    const tabId = check1.watchedTabId;
+    await handleDetectorResult(
+      tabId,
+      buildAccessibleOnlySnapshot(check1.pendingCheckId, { orchSeats: 8, terraceSeats: 6 })
+    );
+
+    let state = await getState();
+    assert.equal(state.status, STATES.ACCESSIBLE_ONLY);
+    assert.equal(state.alarmActive, false);
+    assert.ok(state.nextCheckAt > Date.now());
+    assert.equal(state.lastAvailabilityDetails.seatCount, 14);
+    assert.equal(state.history[0].state, STATES.ACCESSIBLE_ONLY);
+    assert.equal(state.history[0].availabilityDetails.sectionBreakdown.length, 2);
+    assert.equal(mock.badge.text, 'ADA');
+    assert.equal(mock.alarms.has(ALARMS.NEXT_CHECK), true);
+    assert.equal(mock.alarms.has(ALARMS.RENOTIFY), false);
+    assert.equal(mock.notifications.length, 0);
+    assert.equal(mock.offscreenOpen, false);
+    assert.equal(mock.tabs.get(tabId).active, false);
+
+    // Only ntfy low-priority note sent (no Discord webhook).
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, 'https://ntfy.sh/');
+    const noteBody = JSON.parse(fetchCalls[0].init.body);
+    assert.equal(noteBody.priority, 2);
+    assert.deepEqual(noteBody.tags, ['wheelchair', 'information_source']);
+    assert.match(noteBody.title, /Accessible-Only/i);
+    assert.match(noteBody.message, /Orchestra: 8 \(\$112\.10; accessible only\)/);
+    assert.match(noteBody.message, /Still watching for standard seats/);
+
+    // Poll #2: identical 14 accessible-only seats -> deduplicated (no 2nd ntfy push), continues polling.
+    const check2 = await runCheck();
+    await handleDetectorResult(
+      tabId,
+      buildAccessibleOnlySnapshot(check2.pendingCheckId, { orchSeats: 8, terraceSeats: 6 })
+    );
+    assert.equal((await getState()).status, STATES.ACCESSIBLE_ONLY);
+    assert.equal(fetchCalls.length, 1);
+
+    // Poll #3: count changes to 12 accessible-only seats -> sends 1 updated low-priority ntfy note.
+    const check3 = await runCheck();
+    await handleDetectorResult(
+      tabId,
+      buildAccessibleOnlySnapshot(check3.pendingCheckId, { orchSeats: 8, terraceSeats: 4 })
+    );
+    assert.equal((await getState()).status, STATES.ACCESSIBLE_ONLY);
+    assert.equal(fetchCalls.length, 2);
+
+    // Poll #4: returns to SOLD_OUT -> clears notified signature so a future accessible drop notifies once again.
+    const check4 = await runCheck();
+    await handleDetectorResult(tabId, {
+      checkId: check4.pendingCheckId,
+      url: TARGET_URL,
+      title: 'Segerstrom Center for the Arts',
+      bodyText: 'FINAL FANTASY XIV\nThis event currently has no tickets available.',
+      positiveSignals: [],
+      timedOut: false,
+    });
+    state = await getState();
+    assert.equal(state.status, STATES.SOLD_OUT);
+    assert.equal(state.lastAccessibleOnlyNotifiedSignature, null);
+
+    // Poll #5: 1 standard seat drops alongside 8 accessible -> FULL AVAILABLE alert fires and pauses reloads.
+    const check5 = await runCheck();
+    await handleDetectorResult(
+      tabId,
+      buildAccessibleOnlySnapshot(check5.pendingCheckId, {
+        orchSeats: 8,
+        terraceSeats: 0,
+        standardSeats: 1,
+      })
+    );
+    state = await getState();
+    assert.equal(state.status, STATES.AVAILABLE);
+    assert.equal(state.alarmActive, true);
+    assert.equal(mock.badge.text, 'GO!');
+    assert.equal(mock.alarms.has(ALARMS.NEXT_CHECK), false);
+    assert.equal(mock.alarms.has(ALARMS.RENOTIFY), true);
+    assert.equal(mock.notifications.length, 1);
+    assert.equal(mock.offscreenOpen, true);
+    assert.equal(mock.tabs.get(tabId).active, true);
+    // Both urgent ntfy and Discord fired on top of the 2 earlier low-priority notes.
+    assert.equal(fetchCalls.length, 4);
+    const urgentNtfy = JSON.parse(fetchCalls[2].init.body);
+    assert.equal(urgentNtfy.priority, 5);
+  });
+});
+
+test('accessible-only skips ntfy when topic is unconfigured and fails open to full AVAILABLE on DOM fallback', async () => {
+  await withMockEnv({}, async (mock, fetchCalls) => {
+    // Accessible-only API snapshot without ntfyTopic -> keeps polling silently with zero network calls.
+    const check1 = await startWatching();
+    await handleDetectorResult(
+      check1.watchedTabId,
+      buildAccessibleOnlySnapshot(check1.pendingCheckId, { orchSeats: 8, terraceSeats: 4 })
+    );
+    assert.equal((await getState()).status, STATES.ACCESSIBLE_ONLY);
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(mock.alarms.has(ALARMS.NEXT_CHECK), true);
+
+    // DOM-only fallback (API failed/timed out) -> fails open to full AVAILABLE alert.
+    const check2 = await runCheck();
+    await handleDetectorResult(check2.watchedTabId, {
+      checkId: check2.pendingCheckId,
+      url: TARGET_URL,
+      title: 'FINAL FANTASY XIV - Eorzean Symphony',
+      bodyText: 'FINAL FANTASY XIV\nOrchestra $112.10\n8 seats available',
+      positiveSignals: ['3D seat map canvas'],
+      timedOut: false,
+    });
+    const state = await getState();
+    assert.equal(state.status, STATES.AVAILABLE);
+    assert.equal(state.alarmActive, true);
+    assert.equal(mock.alarms.has(ALARMS.NEXT_CHECK), false);
+  });
 });

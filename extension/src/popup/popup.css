@@ -274,6 +274,7 @@ body {
 .badge-paused { background: #334155; color: #cbd5e1; }
 .badge-checking { background: rgba(2, 132, 199, 0.25); color: #7dd3fc; }
 .badge-sold_out { background: rgba(148, 163, 184, 0.2); color: #e2e8f0; }
+.badge-accessible_only { background: rgba(2, 132, 199, 0.24); color: #7dd3fc; }
 .badge-available { background: rgba(22, 163, 74, 0.28); color: #86efac; }
 .badge-changed_unknown { background: rgba(217, 119, 6, 0.28); color: #fcd34d; }
 .badge-in_queue { background: rgba(202, 138, 4, 0.28); color: #fde047; }

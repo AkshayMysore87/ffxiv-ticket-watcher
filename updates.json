@@ -1,9 +1,9 @@
 {
-  "latestVersion": "1.2.0",
-  "releasedAt": "2026-12-08",
-  "urgency": "optional",
-  "summary": "Queue-it alerts now forward to ntfy.sh and Discord.",
-  "downloadUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/tag/v1.2.0",
-  "zipUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/download/v1.2.0/ffxiv-ticket-watcher-v1.2.0.zip",
-  "changelogUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md#120---2026-12-08"
+  "latestVersion": "1.3.0",
+  "releasedAt": "2026-12-12",
+  "urgency": "recommended",
+  "summary": "Keep polling when only accessible seats are open, and fix detection in minimized browser windows.",
+  "downloadUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/tag/v1.3.0",
+  "zipUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/releases/download/v1.3.0/ffxiv-ticket-watcher-v1.3.0.zip",
+  "changelogUrl": "https://github.com/AkshayMysore87/ffxiv-ticket-watcher/blob/main/CHANGELOG.md#130---2026-12-12"
 }
